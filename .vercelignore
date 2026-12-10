@@ -1,0 +1,8 @@
+.env*
+!.env.example
+.supabase/
+.vercel/
+dist/
+node_modules/
+supabase/.temp/
+*.local.log

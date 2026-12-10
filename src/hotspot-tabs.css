@@ -1,0 +1,53 @@
+.hotspot-segments {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #e0e5da;
+  border-radius: 13px;
+  background: #eff1e9;
+}
+
+.hotspot-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 39px;
+  padding: 6px 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hotspot-tab:hover { color: var(--green); }
+.hotspot-tab[aria-pressed='true'] {
+  border-color: #dfe4d8;
+  background: var(--white);
+  box-shadow: 0 2px 5px #233a2720;
+  color: var(--green);
+}
+
+.hotspot-tab-count,
+.own-report {
+  padding: 2px 6px;
+  border-radius: 20px;
+  background: #e7ece2;
+  color: #38503d;
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.hotspot-tab[aria-pressed='true'] .hotspot-tab-count {
+  background: var(--hot-soft);
+  color: var(--hot-dark);
+}
+
+.hotspot-section-intro { margin-top: 12px; }
+.report-list-button > .lucide-chevron-right { grid-column: -2; }
+.pin-accuracy { margin: 0 0 5px; color: var(--muted); font-size: 11px; line-height: 1.5; }

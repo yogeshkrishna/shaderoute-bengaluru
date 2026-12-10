@@ -1,0 +1,388 @@
+import { AttributionControl, Map as MapLibreMap, Marker, setWorkerUrl } from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+
+setWorkerUrl(workerUrl);
+
+const CITY_CENTER = [77.590, 12.980];
+const CITY_BOUNDS = [[77.430, 12.816], [77.786, 13.162]];
+const ASSET_ROOT = new URL(import.meta.env.BASE_URL, location.origin).href;
+const ATTRIBUTION = '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
+const LIVE_ATTRIBUTION = `${ATTRIBUTION} · <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>`;
+const PAPER = '#f5f1e7';
+const LABEL = '#46544b';
+const OVERVIEW = 'bengaluru-overview';
+const OFFLINE = 'bengaluru-local';
+const LIVE = 'live-streets';
+const LOCAL_DETAIL_ZOOM = 11;
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const HEAT_SOURCE = 'hotspots';
+const HEAT_HALO = 'hotspot-halo';
+const HEAT_MARKER = 'hotspot-marker';
+
+const zoomValue = (low, lowValue, high, highValue) => ['interpolate', ['linear'], ['zoom'], low, lowValue, high, highValue];
+const propIs = (name, value) => ['==', ['get', name], value];
+const feature = (type, coordinates, properties = {}) => ({ type: 'Feature', geometry: { type, coordinates }, properties });
+const collection = features => ({ type: 'FeatureCollection', features });
+
+function fillLayer(id, source, sourceLayer, filter, color, outline = color) {
+  return {
+    id, type: 'fill', source, ...(sourceLayer && { 'source-layer': sourceLayer }), filter,
+    paint: { 'fill-color': color, 'fill-outline-color': outline },
+  };
+}
+
+function lineLayer(id, source, sourceLayer, filter, color, width, dash) {
+  return {
+    id, type: 'line', source, ...(sourceLayer && { 'source-layer': sourceLayer }), filter,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': color, 'line-width': width, ...(dash && { 'line-dasharray': dash }) },
+  };
+}
+
+function labelLayer(id, source, sourceLayer, filter, name, size, color, extraLayout = {}) {
+  return {
+    id, type: 'symbol', source, ...(sourceLayer && { 'source-layer': sourceLayer }), filter,
+    layout: { 'text-field': name, 'text-font': ['Noto Sans Regular'], 'text-size': size, 'text-max-width': 10, ...extraLayout },
+    paint: { 'text-color': color, 'text-halo-color': '#fffdf5', 'text-halo-width': 1.4 },
+  };
+}
+
+function roadLayers(source, layer, prefix, types) {
+  const [small, medium, main] = types;
+  return [
+    { ...lineLayer(`${prefix}-small-casing`, source, layer, small, '#e4ddcd', zoomValue(11, 0.1, 17, 6)), minzoom: 11 },
+    { ...lineLayer(`${prefix}-small-road`, source, layer, small, '#fffdf9', zoomValue(11, 0.15, 17, 5)), minzoom: 11 },
+    lineLayer(`${prefix}-medium-casing`, source, layer, medium, '#dfd6c3', zoomValue(9, 0.6, 17, 10)),
+    lineLayer(`${prefix}-medium-road`, source, layer, medium, '#fffcf4', zoomValue(9, 0.4, 17, 8.5)),
+    lineLayer(`${prefix}-main-casing`, source, layer, main, '#d9c9ad', zoomValue(8, 1.0, 17, 13)),
+    lineLayer(`${prefix}-main-road`, source, layer, main, '#ffefcd', zoomValue(8, 0.65, 17, 11.4)),
+  ];
+}
+
+const LOCAL_LAYERS = [
+  fillLayer('local-park', OFFLINE, null, propIs('kind', 'park'), '#dee8d5', '#d4e2ca'),
+  fillLayer('local-water', OFFLINE, null, propIs('kind', 'water'), '#c5ddd7', '#b9d4cd'),
+  lineLayer('local-rail', OFFLINE, null, propIs('kind', 'rail'), '#a7b4a6', zoomValue(9, 0.35, 16, 1.6), [2, 3]),
+  ...roadLayers(OFFLINE, null, 'local', ['minor', 'secondary', 'primary'].map(kind => propIs('kind', kind))),
+  { ...labelLayer('local-road-label', OFFLINE, null, ['all', ['has', 'name'], ['==', ['geometry-type'], 'LineString']], ['get', 'name'], 11, '#806e59', { 'symbol-placement': 'line', 'symbol-spacing': 320 }), minzoom: 13.2 },
+  labelLayer('local-place-label', OFFLINE, null, ['all', propIs('kind', 'place'), ['<=', ['get', 'rank'], 4]], ['get', 'name'],
+    zoomValue(8, 10, 15, 14), LABEL, { 'symbol-sort-key': ['get', 'rank'], 'text-padding': 5 }),
+  { ...labelLayer('local-neighbourhood-label', OFFLINE, null, ['all', propIs('kind', 'place'), ['>', ['get', 'rank'], 4]], ['get', 'name'],
+    zoomValue(11, 10, 15, 13), LABEL, { 'symbol-sort-key': ['get', 'rank'], 'text-padding': 6 }), minzoom: 11 },
+];
+
+const overviewLayerIds = ['local-park', 'local-water', 'local-main-casing', 'local-main-road', 'local-place-label'];
+const OVERVIEW_LAYERS = LOCAL_LAYERS
+  .filter(layer => overviewLayerIds.includes(layer.id))
+  .map(layer => ({ ...layer, id: layer.id.replace('local-', 'overview-'), source: OVERVIEW }));
+
+const englishName = ['coalesce', ['get', 'name:en'], ['get', 'name:latin'], ['get', 'name_en'], ['get', 'name']];
+const roadClass = names => ['in', ['get', 'class'], ['literal', names]];
+const LIVE_LAYERS = [
+  fillLayer('live-wood', LIVE, 'landcover', propIs('class', 'wood'), '#e2ead9'),
+  fillLayer('live-parks', LIVE, 'park', null, '#dfe9d6', '#d4e1ca'),
+  fillLayer('live-water', LIVE, 'water', null, '#c8ded9', '#bfd7d0'),
+  lineLayer('live-river', LIVE, 'waterway', null, '#bfd7d0', zoomValue(10, 0.6, 16, 2.5)),
+  { ...fillLayer('live-building', LIVE, 'building', null, '#e9e2d3'), minzoom: 14 },
+  lineLayer('live-rail', LIVE, 'transportation', roadClass(['rail', 'transit']), '#a7b4a6', zoomValue(10, 0.35, 16, 1.6), [2, 3]),
+  ...roadLayers(LIVE, 'transportation', 'live', [roadClass(['minor', 'service', 'path', 'track']), roadClass(['secondary', 'tertiary']), roadClass(['motorway', 'trunk', 'primary'])]),
+  { ...labelLayer('live-road-label', LIVE, 'transportation_name', null, englishName, zoomValue(12, 10, 17, 13), '#806e59', { 'symbol-placement': 'line', 'symbol-spacing': 290 }), minzoom: 12.5 },
+  labelLayer('live-place-label', LIVE, 'place', roadClass(['city', 'town', 'village', 'suburb', 'quarter', 'neighbourhood']), englishName,
+    zoomValue(8, 11, 15, 14), LABEL, { 'symbol-sort-key': ['coalesce', ['get', 'rank'], 30], 'text-padding': 4 }),
+];
+
+const withoutNullFilter = layer => layer.filter ? layer : Object.fromEntries(Object.entries(layer).filter(([key]) => key !== 'filter'));
+
+function buildBaseStyle() {
+  return {
+    version: 8,
+    glyphs: `${ASSET_ROOT}maps/fonts/{fontstack}/{range}.pbf`,
+    sources: { [OVERVIEW]: { type: 'geojson', data: `${ASSET_ROOT}maps/bengaluru-overview.geojson`, attribution: ATTRIBUTION } },
+    layers: [
+      { id: 'paper', type: 'background', paint: { 'background-color': PAPER } },
+      { id: 'local-paper', type: 'background', paint: { 'background-color': PAPER } },
+      ...OVERVIEW_LAYERS,
+    ],
+  };
+}
+
+function toggleLayers(map, ids, visible) {
+  const visibility = visible ? 'visible' : 'none';
+  for (const id of ids) {
+    if (map.getLayer(id) && (map.getLayoutProperty(id, 'visibility') || 'visible') !== visibility) {
+      map.setLayoutProperty(id, 'visibility', visibility);
+    }
+  }
+}
+
+function addOverlays(map) {
+  map.addSource(HEAT_SOURCE, {
+    type: 'geojson', data: EMPTY, cluster: true, clusterMaxZoom: 13, clusterRadius: 47,
+    clusterProperties: { reportCount: ['+', ['get', 'count']] },
+  });
+  map.addSource('user-location', { type: 'geojson', data: EMPTY });
+
+  const count = ['coalesce', ['get', 'reportCount'], ['get', 'count'], 0];
+  const size = ['step', count, 13, 3, 16, 10, 19, 25, 23, 70, 27];
+  map.addLayer({
+    id: HEAT_HALO, type: 'circle', source: HEAT_SOURCE,
+    paint: { 'circle-color': '#e49271', 'circle-radius': ['+', size, 5], 'circle-opacity': 0.36 },
+  });
+  map.addLayer({
+    id: HEAT_MARKER, type: 'circle', source: HEAT_SOURCE,
+    paint: {
+      'circle-color': ['step', count, '#b54c32', 10, '#a83b29', 25, '#963421'],
+      'circle-radius': size, 'circle-stroke-color': '#fff9ed', 'circle-stroke-width': 1.6,
+    },
+  });
+  map.addLayer({
+    id: 'hotspot-label', type: 'symbol', source: HEAT_SOURCE,
+    layout: {
+      'text-field': ['to-string', count], 'text-font': ['Noto Sans Regular'], 'text-size': ['step', count, 13, 1000, 10],
+      'text-allow-overlap': true, 'text-ignore-placement': true,
+    },
+    paint: { 'text-color': '#fffdf6', 'text-halo-color': '#a83b29', 'text-halo-width': 0.45 },
+  });
+  map.addLayer({ id: 'location-ring', type: 'circle', source: 'user-location', paint: { 'circle-color': '#73a9f1', 'circle-radius': 16, 'circle-opacity': 0.2 } }, HEAT_HALO);
+  map.addLayer({ id: 'location-dot', type: 'circle', source: 'user-location', paint: { 'circle-color': '#286bb4', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, HEAT_HALO);
+}
+
+export function createCityMap(container, { onSelect, onMapClick, onReady, onViewChange, onError, onBasemapChange, startOffline = false } = {}) {
+  let map;
+  let ready = false;
+  let destroyed = false;
+  let liveAdded = false;
+  let liveActive = false;
+  let localAdded = false;
+  let localReady = false;
+  let overviewReady = false;
+  let basemap;
+  let hotspots = [];
+  let placementPin;
+  let onPinChange;
+  let userLocation = null;
+  let nextView;
+
+  const getCenter = () => map?.getCenter().toArray() ?? [...CITY_CENTER];
+  const getZoom = () => map?.getZoom() ?? 10.5;
+  const reset = (duration = 400) => {
+    const handset = window.matchMedia('(max-width: 760px)').matches;
+    const height = container.clientHeight;
+    const padding = handset
+      ? { top: Math.min(116, height * 0.2), bottom: Math.min(148, height * 0.28), left: 24, right: 24 }
+      : { top: 74, bottom: 58, left: 24, right: 24 };
+    map?.fitBounds(CITY_BOUNDS, { duration, maxZoom: 11.3, padding });
+  };
+  const write = (id, features) => map?.getSource(id)?.setData(collection(features));
+
+  function updateHotspots() {
+    if (!ready) return;
+    const points = hotspots
+      .filter(({ coordinates, count }) => Array.isArray(coordinates) && coordinates.length === 2
+        && coordinates.every(Number.isFinite) && Number.isSafeInteger(count) && count > 0)
+      .map(({ id, coordinates, count }) => feature('Point', coordinates, { id, count }));
+    write(HEAT_SOURCE, points);
+  }
+
+  function endPin() {
+    placementPin?.remove();
+    placementPin = undefined;
+    onPinChange = undefined;
+  }
+
+  function beginPin(coordinates, onChange) {
+    if (!map || destroyed) return;
+    onPinChange = onChange;
+    if (!placementPin) {
+      placementPin = new Marker({ color: '#b6442c', draggable: true, className: 'placement-pin' });
+      const element = placementPin.getElement();
+      element.setAttribute('aria-label', 'Hotspot pin. Use arrow keys to move, or Shift and an arrow key for a larger move.');
+      element.title = 'Drag to move the hotspot pin';
+      const pinMoved = () => onPinChange?.(placementPin.getLngLat().toArray());
+      placementPin.on('drag', pinMoved);
+      placementPin.on('dragend', pinMoved);
+      placementPin.setLngLat(coordinates).addTo(map);
+      return;
+    }
+    placementPin.setLngLat(coordinates);
+  }
+
+  function announceBasemap(mode) {
+    if (mode === basemap) return;
+    const isFirstBasemap = !basemap;
+    basemap = mode;
+    if (isFirstBasemap) onReady?.({ offline: mode === 'local' });
+    onBasemapChange?.(mode);
+  }
+
+  function startLocal() {
+    if (!ready || destroyed || localAdded || liveActive || getZoom() < LOCAL_DETAIL_ZOOM) return;
+    localAdded = true;
+    map.addSource(OFFLINE, {
+      type: 'geojson', data: `${ASSET_ROOT}maps/bengaluru.geojson`, attribution: ATTRIBUTION,
+      tolerance: 1.5, buffer: 64,
+    });
+    for (const layer of LOCAL_LAYERS) {
+      map.addLayer(layer, HEAT_HALO);
+    }
+  }
+
+  function updateBasemapLayers() {
+    const detailed = localReady && getZoom() >= LOCAL_DETAIL_ZOOM;
+    toggleLayers(map, ['local-paper'], !liveActive);
+    toggleLayers(map, OVERVIEW_LAYERS.map(layer => layer.id), !liveActive && !detailed);
+    toggleLayers(map, LOCAL_LAYERS.map(layer => layer.id), !liveActive && (detailed || !localReady));
+  }
+
+  function showLive(active) {
+    if (destroyed || active === liveActive) return;
+    liveActive = active;
+    updateBasemapLayers();
+    if (active) announceBasemap('live');
+    else if (overviewReady || localReady) announceBasemap('local');
+  }
+
+  function onSourceReady(sourceId) {
+    if (sourceId === LIVE && liveAdded) showLive(true);
+    if (sourceId === OVERVIEW && !overviewReady) {
+      overviewReady = true;
+      if (!liveActive && ready) announceBasemap('local');
+    }
+    if (sourceId === OFFLINE && localAdded && !localReady) {
+      localReady = true;
+      updateBasemapLayers();
+      if (!liveActive) announceBasemap('local');
+    }
+  }
+
+  function removeLive() {
+    if (!ready || destroyed) return;
+    if (liveAdded) {
+      showLive(false);
+      for (const layer of LIVE_LAYERS) {
+        if (map.getLayer(layer.id)) map.removeLayer(layer.id);
+      }
+      if (map.getSource(LIVE)) map.removeSource(LIVE);
+      liveAdded = false;
+    }
+    startLocal();
+  }
+
+  function startLive() {
+    if (!ready || destroyed || liveAdded || !navigator.onLine || startOffline) return;
+    liveAdded = true;
+    map.addSource(LIVE, { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: LIVE_ATTRIBUTION });
+    for (const layer of LIVE_LAYERS) map.addLayer(withoutNullFilter(layer), 'local-paper');
+  }
+
+  const hit = point => map.queryRenderedFeatures([[point.x - 7, point.y - 7], [point.x + 7, point.y + 7]], { layers: [HEAT_MARKER] })[0];
+
+  try {
+    map = new MapLibreMap({
+      container, style: buildBaseStyle(), center: CITY_CENTER, zoom: 10.5,
+      minZoom: 8.7, maxZoom: 19, dragRotate: false, pitchWithRotate: false, touchPitch: false,
+      renderWorldCopies: false, attributionControl: false, maxPitch: 0,
+      transformRequest: (url, type) => {
+        if (type === 'Glyphs' && url.startsWith(ASSET_ROOT) && !url.endsWith('/0-255.pbf')) {
+          return { url: url.replace(`${ASSET_ROOT}maps/`, 'https://tiles.openfreemap.org/') };
+        }
+        return { url };
+      },
+    });
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new AttributionControl({ compact: true, customAttribution: ATTRIBUTION }), 'bottom-right');
+    map.getCanvas().setAttribute('aria-label', 'Interactive map of Bengaluru');
+
+    map.once('style.load', () => {
+      addOverlays(map);
+      ready = true;
+      updateHotspots();
+      write('user-location', userLocation ? [feature('Point', userLocation)] : []);
+      if (nextView) map.jumpTo(nextView);
+      else reset(0);
+      startLive();
+      startLocal();
+      if (overviewReady && !liveActive) announceBasemap('local');
+    });
+    map.on('idle', () => {
+      if (liveAdded && map.isSourceLoaded(LIVE)) onSourceReady(LIVE);
+      if (map.isSourceLoaded(OVERVIEW)) onSourceReady(OVERVIEW);
+      if (localAdded && map.isSourceLoaded(OFFLINE)) onSourceReady(OFFLINE);
+    });
+    map.on('sourcedata', event => {
+      if (event.isSourceLoaded && (event.coord || event.sourceDataType === 'idle')) onSourceReady(event.sourceId);
+    });
+    map.on('error', ({ error, sourceId }) => {
+      if (sourceId === LIVE || String(error?.message).includes('tiles.openfreemap.org/planet')) {
+        if (liveAdded) queueMicrotask(removeLive);
+      } else if (sourceId === OFFLINE || sourceId === OVERVIEW || String(error?.message).includes('maps/bengaluru')) {
+        onError?.('The stored street map could not be loaded. The live map will be used when available.');
+      }
+    });
+    map.on('moveend', () => {
+      if (ready) {
+        startLocal();
+        updateBasemapLayers();
+      }
+      onViewChange?.({ coordinates: getCenter(), zoom: getZoom() });
+    });
+    map.on('mousemove', event => {
+      if (ready) map.getCanvas().style.cursor = hit(event.point) ? 'pointer' : '';
+    });
+    map.on('click', async event => {
+      if (placementPin?.getElement().contains(event.originalEvent.target)) return;
+      if (onMapClick?.(event.lngLat.toArray()) || !ready) return;
+      const target = hit(event.point);
+      if (!target) return;
+      if (target.properties.cluster) {
+        const source = map.getSource(HEAT_SOURCE);
+        try {
+          const zoom = await source.getClusterExpansionZoom(target.properties.cluster_id);
+          if (!destroyed) map.easeTo({ center: target.geometry.coordinates, zoom, duration: 420 });
+        } catch {
+          if (!destroyed) map.easeTo({ center: target.geometry.coordinates, zoom: Math.min(getZoom() + 1.75, 17), duration: 420 });
+        }
+      } else {
+        onSelect?.({ type: 'hotspot', id: target.properties.id });
+      }
+    });
+    window.addEventListener('offline', removeLive);
+    window.addEventListener('online', startLive);
+  } catch {
+    queueMicrotask(() => onError?.('Interactive map graphics are unavailable on this device. Try a current browser with graphics acceleration.'));
+  }
+
+  return {
+    setHotspots(nextHotspots = []) {
+      hotspots = nextHotspots;
+      updateHotspots();
+    },
+    beginPin,
+    setPin(coordinates) {
+      placementPin?.setLngLat(coordinates);
+    },
+    endPin,
+    flyTo(coordinates, zoom = 14.1) {
+      if (ready) map.flyTo({ center: coordinates, zoom, duration: 650 });
+      else nextView = { center: coordinates, zoom };
+    },
+    reset: () => reset(),
+    getCenter,
+    getZoom,
+    setUserLocation(coordinates) {
+      userLocation = coordinates;
+      write('user-location', coordinates ? [feature('Point', coordinates)] : []);
+    },
+    resize: () => map?.resize(),
+    destroy() {
+      destroyed = true;
+      window.removeEventListener('offline', removeLive);
+      window.removeEventListener('online', startLive);
+      endPin();
+      map?.remove();
+      map = undefined;
+      ready = false;
+    },
+  };
+}
