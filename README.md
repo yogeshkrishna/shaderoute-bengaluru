@@ -2,6 +2,8 @@
 
 ShadeRoute is an installable phone app for reporting hot public places across Bengaluru. The map begins empty. A marker appears once a resident submits a report. Reports in the same area are grouped so the project team can see where residents report heat most often and share an aggregate CSV with civic teams.
 
+[Open the live app](https://shaderoute-bengaluru.vercel.app/)
+
 ## Present it now
 
 On Windows, double-click **Present ShadeRoute.cmd**. Keep the launcher window open during the presentation. It opens an existing preview or starts one on a free local port. The first launch installs missing dependencies and builds the app if needed. Use Node.js 22.12 or newer.
@@ -13,6 +15,14 @@ On Windows, double-click **Present ShadeRoute.cmd**. Keep the launcher window op
 The local build saves real reports in the current browser. Local reports are on-device only. Once the production app has cached its files, its bundled Bengaluru map and on-device reporting work offline. Shared mode queues a submission made offline and sends it when the app is online again.
 
 For development, run <code>npm ci</code>, then <code>npm run dev</code>.
+
+## Contribute
+
+1. [Fork the repository](https://github.com/yogeshkrishna/shaderoute-bengaluru/fork) and create a branch in your fork.
+2. Run <code>npm ci</code> and <code>npm run dev</code> to try your changes. Local reporting works with on-device storage. Use your own Supabase test project if you need to exercise shared reporting.
+3. Run <code>npm run build</code> and open a pull request against <code>main</code>. Include what you changed and how you checked it.
+
+Merges to <code>main</code> deploy to the live app through Vercel. Use <code>.env.example</code> for configuration names and keep credentials in your local environment or your deployment's environment settings.
 
 ## Set up the shared app
 
