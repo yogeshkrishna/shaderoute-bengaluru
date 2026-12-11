@@ -3,7 +3,7 @@ import '@fontsource/instrument-serif/latin-400.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import './hotspot-tabs.css';
-import { groupNearbyReports, MIN_HOTZONE_REPORTS } from './hotzones.js';
+import { groupNearbyReports, MIN_HOTZONE_REPORTS, rankHotzones } from './hotzones.js';
 import { createCityMap } from './map.js';
 import { CITY_CENTER, PLACES } from './places.js';
 import {
@@ -92,6 +92,8 @@ const MAX_GPS_ACCURACY = 65;
 const GPS_FRESH_FOR = 15_000;
 let rankedFeed;
 let rankedGroups = [];
+let hotzoneFeed;
+let rankedZones = [];
 
 const sharedReports = () => reportsForMap(state.publicReports, state.reports);
 
@@ -104,7 +106,11 @@ function reportGroups() {
 }
 
 function hotzones() {
-  return reportGroups().filter((group) => group.count >= MIN_HOTZONE_REPORTS);
+  if (hotzoneFeed !== state.publicReports) {
+    hotzoneFeed = state.publicReports;
+    rankedZones = rankHotzones(hotzoneFeed);
+  }
+  return rankedZones;
 }
 
 function reportMarkers() {
@@ -233,7 +239,8 @@ function openReport(id, center = true) {
 
 function openReportCluster(ids) {
   if (state.draft) return;
-  const groups = new Map(reportGroups().map((group) => [group.id, group.reportIds]));
+  const visibleGroups = showingHotzones() ? hotzones() : reportGroups();
+  const groups = new Map(visibleGroups.map((group) => [group.id, group.reportIds]));
   const reportIds = new Set(ids.flatMap((id) => groups.get(id) ?? [id]));
   if (!reportsInGroup(reportIds).length) return;
   state.selected = { kind: 'cluster', reportIds };

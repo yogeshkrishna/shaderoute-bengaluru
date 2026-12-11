@@ -25,7 +25,9 @@ function summarize(anchor, group) {
   };
 }
 
-export function groupNearbyReports(reports) {
+const rankByCount = (a, b) => b.count - a.count || b.last_reported_at.localeCompare(a.last_reported_at) || a.id.localeCompare(b.id);
+
+function indexReports(reports) {
   const buckets = new Map();
   const points = [];
   const byId = new Map(reports.map((report) => [report.id, report]));
@@ -38,32 +40,69 @@ export function groupNearbyReports(reports) {
     const x = Math.floor((longitude - CITY_BOUNDS[0]) * longitudeBucketScale / HOTZONE_RADIUS_METRES);
     const y = Math.floor((latitude - CITY_BOUNDS[1]) * METRES_PER_DEGREE / HOTZONE_RADIUS_METRES);
     const key = bucketKey(x, y);
-    const bucket = buckets.get(key) ?? new Set();
-    const point = { id: report.id, coordinates: report.coordinates, reportedOn: report.reportedOn, x, y, bucket };
-    bucket.add(point);
+    const bucket = buckets.get(key) ?? [];
+    const point = { id: report.id, coordinates: report.coordinates, reportedOn: report.reportedOn, x, y };
+    bucket.push(point);
     buckets.set(key, bucket);
     points.push(point);
   }
+  return { buckets, points };
+}
 
+function* nearbyReports(anchor, buckets) {
+  for (let x = anchor.x - 1; x <= anchor.x + 1; x += 1) {
+    for (let y = anchor.y - 1; y <= anchor.y + 1; y += 1) {
+      for (const candidate of buckets.get(bucketKey(x, y)) ?? []) {
+        if (isNearby(anchor, candidate)) yield candidate;
+      }
+    }
+  }
+}
+
+export function groupNearbyReports(reports) {
+  const { buckets, points } = indexReports(reports);
+  const assigned = new Set();
   const zones = [];
   for (const seed of points) {
-    if (!seed.bucket.delete(seed)) continue;
-    const group = [seed];
-    // Each report must be within the radius of the displayed anchor.
-    for (let x = seed.x - 1; x <= seed.x + 1; x += 1) {
-      for (let y = seed.y - 1; y <= seed.y + 1; y += 1) {
-        const bucket = buckets.get(bucketKey(x, y));
-        if (!bucket) continue;
-        for (const candidate of bucket) {
-          if (isNearby(seed, candidate)) {
-            bucket.delete(candidate);
-            group.push(candidate);
-          }
-        }
-      }
+    if (assigned.has(seed.id)) continue;
+    const group = [];
+    for (const candidate of nearbyReports(seed, buckets)) {
+      if (assigned.has(candidate.id)) continue;
+      assigned.add(candidate.id);
+      group.push(candidate);
     }
     zones.push(summarize(seed, group));
   }
 
-  return zones.sort((a, b) => b.count - a.count || b.last_reported_at.localeCompare(a.last_reported_at) || a.id.localeCompare(b.id));
+  return zones.sort(rankByCount);
+}
+
+export function rankHotzones(reports) {
+  const { buckets, points } = indexReports(reports);
+  const centers = new Set();
+  const candidates = [];
+
+  for (const center of points) {
+    const key = center.coordinates.join(',');
+    if (centers.has(key)) continue;
+    centers.add(key);
+    let count = 0;
+    let latestReport = '';
+    for (const report of nearbyReports(center, buckets)) {
+      count += 1;
+      if (report.reportedOn > latestReport) latestReport = report.reportedOn;
+    }
+    if (count >= MIN_HOTZONE_REPORTS) candidates.push({ id: center.id, center, count, last_reported_at: latestReport });
+  }
+
+  const coveredCenters = new Set();
+  const zones = [];
+  for (const { center } of candidates.sort(rankByCount)) {
+    if (coveredCenters.has(center.id)) continue;
+    const members = [...nearbyReports(center, buckets)];
+    // Suppress nearby duplicate centers while keeping each radius's complete count.
+    for (const { id } of members) coveredCenters.add(id);
+    zones.push(summarize(center, members));
+  }
+  return zones;
 }

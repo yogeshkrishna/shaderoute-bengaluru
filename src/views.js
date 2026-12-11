@@ -134,7 +134,7 @@ export function hotspots({ reports, zones, hasExport, minimumReports, tab, local
   const showZones = tab === 'zones';
   const items = showZones ? zones : reports;
   const copy = showZones
-    ? 'Groups of ' + minimumReports + ' or more reports within ' + HOTZONE_RADIUS_METRES + ' m of the same point, ranked highest first.'
+    ? 'Each zone counts all active reports within ' + HOTZONE_RADIUS_METRES + ' m of its centre. Zones with ' + minimumReports + ' or more are ranked highest first.'
     : local ? 'Active reports saved on this device.' : 'Individual active reports, newest first.';
   const emptyCopy = showZones ? 'No areas have ' + minimumReports + ' active reports yet.' : 'No hotspots have been reported yet.';
 
