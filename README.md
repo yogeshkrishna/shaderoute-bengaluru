@@ -4,6 +4,8 @@ ShadeRoute is an installable phone app for reporting hot public places across Be
 
 [Open the live app](https://shaderoute-bengaluru.vercel.app/)
 
+Under **Hotspots → Hotzones**, select **Show sample zones** to see two labeled examples alongside live Hotzones. Sample reports are excluded from community counts and CSV exports.
+
 ## Present it now
 
 On Windows, double-click **Present ShadeRoute.cmd**. Keep the launcher window open during the presentation. It opens an existing preview or starts one on a free local port. The first launch installs missing dependencies and builds the app if needed. Use Node.js 22.12 or newer.

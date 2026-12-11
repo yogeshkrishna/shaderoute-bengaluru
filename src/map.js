@@ -143,7 +143,11 @@ function addOverlays(map) {
   map.addSource(HEAT_SOURCE, {
     type: 'geojson', data: EMPTY, cluster: true, maxzoom: MAX_MAP_ZOOM + 1,
     clusterMaxZoom: CLUSTER_DETAIL_ZOOM - 1, clusterRadius: 66,
-    clusterProperties: { reportCount: ['+', ['get', 'count']], zoneCount: ['+', ['get', 'zoneUnit']] },
+    clusterProperties: {
+      reportCount: ['+', ['get', 'count']],
+      zoneCount: ['+', ['get', 'zoneUnit']],
+      sampleCount: ['+', ['get', 'sampleUnit']],
+    },
   });
   map.addSource('user-location', { type: 'geojson', data: EMPTY });
   map.addSource(FOCUS_SOURCE, { type: 'geojson', data: EMPTY, maxzoom: MAX_MAP_ZOOM + 1 });
@@ -151,29 +155,33 @@ function addOverlays(map) {
   const zoneCount = ['coalesce', ['get', 'zoneCount'], 0];
   const isZoneCluster = ['>', zoneCount, 0];
   const reportCount = ['coalesce', ['get', 'reportCount'], ['get', 'count'], 0];
+  const hasSamples = ['>', ['coalesce', ['get', 'sampleCount'], ['get', 'sampleUnit'], 0], 0];
   const count = ['case', isZoneCluster, zoneCount, reportCount];
   const size = ['case', isZoneCluster, ['step', zoneCount, 25, 10, 28, 100, 31, 1000, 34],
     ['step', reportCount, 13, 3, 16, 10, 19, 25, 23, 70, 27]];
   map.addLayer({
     id: HEAT_HALO, type: 'circle', source: HEAT_SOURCE,
-    paint: { 'circle-color': '#e49271', 'circle-radius': ['+', size, 5], 'circle-opacity': 0.36 },
+    paint: { 'circle-color': ['case', hasSamples, '#af98ca', '#e49271'], 'circle-radius': ['+', size, 5], 'circle-opacity': 0.36 },
   });
   map.addLayer({
     id: HEAT_MARKER, type: 'circle', source: HEAT_SOURCE,
     layout: { 'circle-sort-key': count },
     paint: {
-      'circle-color': ['step', count, '#b54c32', 10, '#a83b29', 25, '#963421'],
+      'circle-color': ['case', hasSamples, '#634780', ['step', count, '#b54c32', 10, '#a83b29', 25, '#963421']],
       'circle-radius': size, 'circle-stroke-color': '#fff9ed', 'circle-stroke-width': 1.6,
     },
   });
   map.addLayer({
     id: 'hotspot-label', type: 'symbol', source: HEAT_SOURCE,
     layout: {
-      'text-field': ['case', isZoneCluster, ['concat', ['to-string', zoneCount], ' zones'], ['to-string', reportCount]],
+      'text-field': ['case',
+        isZoneCluster, ['concat', ['to-string', zoneCount], ' zones', ['case', hasSamples, '*', '']],
+        hasSamples, ['concat', 'S', ['to-string', reportCount]],
+        ['to-string', reportCount]],
       'text-font': ['Noto Sans Regular'], 'text-size': ['case', isZoneCluster, 11, ['step', reportCount, 13, 1000, 10]],
       'symbol-sort-key': ['-', count],
     },
-    paint: { 'text-color': '#fffdf6', 'text-halo-color': '#a83b29', 'text-halo-width': 0.45 },
+    paint: { 'text-color': '#fffdf6', 'text-halo-color': ['case', hasSamples, '#634780', '#a83b29'], 'text-halo-width': 0.45 },
   });
   map.addLayer({ id: 'location-ring', type: 'circle', source: 'user-location', paint: { 'circle-color': '#73a9f1', 'circle-radius': 16, 'circle-opacity': 0.2 } }, HEAT_HALO);
   map.addLayer({ id: 'location-dot', type: 'circle', source: 'user-location', paint: { 'circle-color': '#286bb4', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, HEAT_HALO);
@@ -221,7 +229,9 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
     const points = hotspots
       .filter(({ coordinates, count }) => Array.isArray(coordinates) && coordinates.length === 2
         && coordinates.every(Number.isFinite) && Number.isSafeInteger(count) && count > 0)
-      .map(({ id, coordinates, count }) => feature('Point', coordinates, { id, count, zoneUnit: showingZones ? 1 : 0 }));
+      .map(({ id, coordinates, count, sample }) => feature('Point', coordinates, {
+        id, count, zoneUnit: showingZones ? 1 : 0, sampleUnit: sample ? 1 : 0,
+      }));
     write(HEAT_SOURCE, points);
   }
 
