@@ -15,7 +15,6 @@ export function isCityPosition(point) {
 }
 
 export const neighborhood = neighborhoodAt;
-export const MAJOR_ZONE_REPORTS = 3;
 
 function readRows(storageKey) {
   try {

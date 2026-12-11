@@ -74,6 +74,8 @@ A project admin records confirmed actions based on information from the governme
 
 ## About the data
 
-**All reports** shows individual active submissions. For new reports, the reporter sees the exact selected point saved in Supabase, and other users see a point rounded to five decimal places. Older reports retain their original publicly shared area centres. **Major zones** lists approximately 220 m areas with at least three active reports, and CSV exports contain area centres and aggregated counts. Each resident session can have one active report per area. Clearing browser data or switching browsers may end access to a guest identity.
+**All reports** shows individual active submissions. Nearby map pins appear as one marker with the total report count. For new reports, the reporter sees the exact selected point saved in Supabase, and other users see a point rounded to five decimal places. Older reports retain their original publicly shared area centres.
+
+**Hotzones** groups at least three active reports linked by distances of about 225 m or less. Hotzones are ranked by report count, with the most recently reported zone first when counts are tied. CSV exports contain the centres and counts of the approximately 220 m reporting areas used for resolutions. Each resident session can have one active report per reporting area. Clearing browser data or switching browsers may end access to a guest identity.
 
 The city map uses OpenStreetMap data rendered with MapLibre. Detailed online tiles come from OpenFreeMap and OpenMapTiles. The bundled Bengaluru street map is available for offline viewing. [OpenStreetMap attribution](https://www.openstreetmap.org/copyright) · [OpenFreeMap](https://openfreemap.org/) · [MapLibre](https://maplibre.org/maplibre-gl-js/docs/)

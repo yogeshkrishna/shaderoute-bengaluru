@@ -15,10 +15,13 @@ const OVERVIEW = 'bengaluru-overview';
 const OFFLINE = 'bengaluru-local';
 const LIVE = 'live-streets';
 const LOCAL_DETAIL_ZOOM = 11;
+const MAX_MAP_ZOOM = 19;
+const CLUSTER_DETAIL_ZOOM = 15;
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const HEAT_SOURCE = 'hotspots';
 const HEAT_HALO = 'hotspot-halo';
 const HEAT_MARKER = 'hotspot-marker';
+const FOCUS_SOURCE = 'focused-hotspot';
 
 const zoomValue = (low, lowValue, high, highValue) => ['interpolate', ['linear'], ['zoom'], low, lowValue, high, highValue];
 const propIs = (name, value) => ['==', ['get', name], value];
@@ -118,10 +121,12 @@ function toggleLayers(map, ids, visible) {
 
 function addOverlays(map) {
   map.addSource(HEAT_SOURCE, {
-    type: 'geojson', data: EMPTY, cluster: true, clusterMaxZoom: 13, clusterRadius: 47,
+    type: 'geojson', data: EMPTY, cluster: true, maxzoom: MAX_MAP_ZOOM + 1,
+    clusterMaxZoom: MAX_MAP_ZOOM, clusterRadius: 66,
     clusterProperties: { reportCount: ['+', ['get', 'count']] },
   });
   map.addSource('user-location', { type: 'geojson', data: EMPTY });
+  map.addSource(FOCUS_SOURCE, { type: 'geojson', data: EMPTY, maxzoom: MAX_MAP_ZOOM + 1 });
 
   const count = ['coalesce', ['get', 'reportCount'], ['get', 'count'], 0];
   const size = ['step', count, 13, 3, 16, 10, 19, 25, 23, 70, 27];
@@ -146,9 +151,13 @@ function addOverlays(map) {
   });
   map.addLayer({ id: 'location-ring', type: 'circle', source: 'user-location', paint: { 'circle-color': '#73a9f1', 'circle-radius': 16, 'circle-opacity': 0.2 } }, HEAT_HALO);
   map.addLayer({ id: 'location-dot', type: 'circle', source: 'user-location', paint: { 'circle-color': '#286bb4', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, HEAT_HALO);
+  map.addLayer({
+    id: 'focused-hotspot-ring', type: 'circle', source: FOCUS_SOURCE,
+    paint: { 'circle-radius': 18, 'circle-color': 'transparent', 'circle-stroke-width': 2, 'circle-stroke-color': '#853624' },
+  });
 }
 
-export function createCityMap(container, { onSelect, onMapClick, onReady, onViewChange, onError, onBasemapChange, startOffline = false } = {}) {
+export function createCityMap(container, { onSelect, onClusterSelect, onMapClick, onReady, onViewChange, onError, onBasemapChange, startOffline = false } = {}) {
   let map;
   let ready = false;
   let destroyed = false;
@@ -159,9 +168,11 @@ export function createCityMap(container, { onSelect, onMapClick, onReady, onView
   let overviewReady = false;
   let basemap;
   let hotspots = [];
+  let hotspotRevision = 0;
   let placementPin;
   let onPinChange;
   let userLocation = null;
+  let focusedLocation = null;
   let nextView;
 
   const getCenter = () => map?.getCenter().toArray() ?? [...CITY_CENTER];
@@ -278,10 +289,33 @@ export function createCityMap(container, { onSelect, onMapClick, onReady, onView
 
   const hit = point => map.queryRenderedFeatures([[point.x - 7, point.y - 7], [point.x + 7, point.y + 7]], { layers: [HEAT_MARKER] })[0];
 
+  async function openCluster(target) {
+    const source = map.getSource(HEAT_SOURCE);
+    const revision = hotspotRevision;
+    const { cluster_id: clusterId, point_count: pointCount } = target.properties;
+    const current = () => !destroyed && revision === hotspotRevision;
+
+    if (getZoom() < CLUSTER_DETAIL_ZOOM) {
+      try {
+        const zoom = await source.getClusterExpansionZoom(clusterId);
+        if (!current()) return;
+        if (zoom > getZoom() && zoom <= MAX_MAP_ZOOM) {
+          map.easeTo({ center: target.geometry.coordinates, zoom, duration: 420 });
+          return;
+        }
+      } catch { /* Try the member list if the group cannot be expanded. */ }
+    }
+    if (!current()) return;
+    try {
+      const members = await source.getClusterLeaves(clusterId, pointCount, 0);
+      if (current()) onClusterSelect?.(members.map(({ properties }) => properties.id));
+    } catch { /* The report feed may have changed while the cluster was opening. */ }
+  }
+
   try {
     map = new MapLibreMap({
       container, style: buildBaseStyle(), center: CITY_CENTER, zoom: 10.5,
-      minZoom: 8.7, maxZoom: 19, dragRotate: false, pitchWithRotate: false, touchPitch: false,
+      minZoom: 8.7, maxZoom: MAX_MAP_ZOOM, dragRotate: false, pitchWithRotate: false, touchPitch: false,
       renderWorldCopies: false, attributionControl: false, maxPitch: 0,
       transformRequest: (url, type) => {
         if (type === 'Glyphs' && url.startsWith(ASSET_ROOT) && !url.endsWith('/0-255.pbf')) {
@@ -299,6 +333,7 @@ export function createCityMap(container, { onSelect, onMapClick, onReady, onView
       ready = true;
       updateHotspots();
       write('user-location', userLocation ? [feature('Point', userLocation)] : []);
+      write(FOCUS_SOURCE, focusedLocation ? [feature('Point', focusedLocation)] : []);
       if (nextView) map.jumpTo(nextView);
       else reset(0);
       startLive();
@@ -330,19 +365,13 @@ export function createCityMap(container, { onSelect, onMapClick, onReady, onView
     map.on('mousemove', event => {
       if (ready) map.getCanvas().style.cursor = hit(event.point) ? 'pointer' : '';
     });
-    map.on('click', async event => {
+    map.on('click', event => {
       if (placementPin?.getElement().contains(event.originalEvent.target)) return;
       if (onMapClick?.(event.lngLat.toArray()) || !ready) return;
       const target = hit(event.point);
       if (!target) return;
       if (target.properties.cluster) {
-        const source = map.getSource(HEAT_SOURCE);
-        try {
-          const zoom = await source.getClusterExpansionZoom(target.properties.cluster_id);
-          if (!destroyed) map.easeTo({ center: target.geometry.coordinates, zoom, duration: 420 });
-        } catch {
-          if (!destroyed) map.easeTo({ center: target.geometry.coordinates, zoom: Math.min(getZoom() + 1.75, 17), duration: 420 });
-        }
+        void openCluster(target);
       } else {
         onSelect?.({ type: 'hotspot', id: target.properties.id });
       }
@@ -356,7 +385,12 @@ export function createCityMap(container, { onSelect, onMapClick, onReady, onView
   return {
     setHotspots(nextHotspots = []) {
       hotspots = nextHotspots;
+      hotspotRevision += 1;
       updateHotspots();
+    },
+    setFocusedLocation(coordinates) {
+      focusedLocation = coordinates;
+      write(FOCUS_SOURCE, coordinates ? [feature('Point', coordinates)] : []);
     },
     beginPin,
     setPin(coordinates) {

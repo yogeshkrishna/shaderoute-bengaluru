@@ -38,7 +38,6 @@ function when(time) {
   return Number.isFinite(value) ? dateFormat.format(value) : '';
 }
 const empty = (message) => '<p class="empty-state">' + message + '</p>';
-const majorZoneThreshold = 3;
 
 export function heading(title, label, close = true) {
   return '<div class="panel-heading"><div>' + (label ? '<p class="section-kicker">' + label + '</p>' : '') +
@@ -73,13 +72,22 @@ export function placement({ label, valid, saving, failure, accuracy, accuracyLim
     button('submit', saving ? 'Saving report…' : 'Submit hotspot', 'check', 'button button-hot full-width', { disabled: saving || !valid });
 }
 
-export function detail(item) {
+export function detail(item, reports = []) {
   return '<div class="detail-top"><span class="detail-icon heat-icon">' + icon('flame') + '</span>' +
-    iconButton('map', 'Close hotspot zone', 'x') + '</div><p class="section-kicker">HOTSPOT ZONE</p>' +
+    iconButton('map', 'Close hotzone', 'x') + '</div><p class="section-kicker">HOTZONE</p>' +
     '<h1 id="panel-title" class="detail-title" tabindex="-1">' + escapeHtml(item.label) + '</h1>' +
     '<p class="detail-meta">' + reportCount(item.count) + ' from this area</p>' +
     '<p class="detail-description">Last reported ' + when(item.last_reported_at) + '. This marker is at the centre of the zone.</p>' +
+    (reports.length ? nearbyReportList(reports) : '') +
     button('mark', 'Mark a hotspot', 'map-pin', 'button button-hot full-width');
+}
+
+export function clusterDetail({ reports }) {
+  return '<div class="detail-top"><span class="detail-icon heat-icon">' + icon('map-pin') + '</span>' +
+    iconButton('map', 'Close nearby reports', 'x') + '</div>' +
+    '<h1 id="panel-title" class="detail-title" tabindex="-1">Nearby reports</h1>' +
+    '<p class="detail-meta">' + reportCount(reports.length) + ' grouped at this map location</p>' +
+    nearbyReportList(reports);
 }
 
 export function reportDetail(item) {
@@ -96,9 +104,10 @@ export function reportDetail(item) {
 }
 
 function hotspotRow(item, type) {
+  const status = when(item.last_reported_at);
   return '<li><button class="item-button" type="button" data-action="' + type + '" data-value="' + escapeHtml(item.id) + '">' +
     '<span class="item-icon heat-icon">' + icon('flame') + '</span><span class="item-copy"><strong>' + escapeHtml(item.label) +
-    '</strong><small>' + escapeHtml(item.id) + ' · ' + when(item.last_reported_at) + '</small></span>' +
+    '</strong><small>' + (type === 'resolve' ? escapeHtml(item.id) + (status ? ' · ' : '') : '') + status + '</small></span>' +
     '<span class="rank-total">' + reportCount(item.count) + '</span>' + icon('chevron-right') + '</button></li>';
 }
 
@@ -111,30 +120,33 @@ function reportRow(item) {
     (item.isOwn ? '<span class="own-report">Your report</span>' : '') + icon('chevron-right') + '</button></li>';
 }
 
+function nearbyReportList(reports) {
+  return '<ul class="item-list" aria-label="Reports at this location">' + reports.map(reportRow).join('') + '</ul>';
+}
+
 function hotspotTab(tab, value, label, total) {
   return '<button type="button" class="hotspot-tab" data-action="hotspot-tab" data-value="' + value + '" aria-pressed="' + (tab === value) + '">' +
     '<span>' + label + '</span><span class="hotspot-tab-count" aria-hidden="true">' + counts.format(total) + '</span></button>';
 }
 
-export function hotspots({ reports, zones, minimumReports = majorZoneThreshold, tab, local, loading, loadError }) {
-  const major = zones.filter(({ count }) => count >= minimumReports).sort((a, b) => b.count - a.count);
+export function hotspots({ reports, zones, hasExport, minimumReports, tab, local, loading, loadError }) {
   const showZones = tab === 'zones';
-  const items = showZones ? major : reports;
+  const items = showZones ? zones : reports;
   const copy = showZones
-    ? 'Zones with ' + minimumReports + ' or more active reports, ranked by report count.'
+    ? 'Areas with ' + minimumReports + ' or more nearby reports, ranked highest first.'
     : local ? 'Active reports saved on this device.' : 'Individual active reports, newest first.';
-  const emptyCopy = showZones ? 'No zones have ' + minimumReports + ' reports yet.' : 'No hotspots have been reported yet.';
+  const emptyCopy = showZones ? 'No areas have ' + minimumReports + ' active reports yet.' : 'No hotspots have been reported yet.';
 
   return heading('Hotspots', local ? 'ON THIS DEVICE' : 'COMMUNITY REPORTS') +
     '<div class="hotspot-segments" role="group" aria-label="Hotspot view">' +
     hotspotTab(tab, 'reports', 'All reports', reports.length) +
-    hotspotTab(tab, 'zones', 'Major zones', major.length) + '</div>' +
+    hotspotTab(tab, 'zones', 'Hotzones', zones.length) + '</div>' +
     '<p class="panel-description hotspot-section-intro">' + copy + '</p>' +
     (loadError ? '<p class="form-error" role="status">' + escapeHtml(loadError) + '</p>' : '') +
-    (items.length ? '<ul class="item-list" aria-label="' + (showZones ? 'Major zones' : 'Active reports') + '">' +
+    (items.length ? '<ul class="item-list" aria-label="' + (showZones ? 'Hotzones' : 'Active reports') + '">' +
       items.map((item) => showZones ? hotspotRow(item, 'open-hotspot') : reportRow(item)).join('') + '</ul>' :
       loading ? '<p class="empty-state" role="status">Checking for community reports…</p>' : loadError ? '' : empty(emptyCopy)) +
-    (zones.length ? '<div class="export-action"><div class="export-buttons">' + button('export', 'Download hotspot CSV', 'arrow-down-to-line', 'button button-primary full-width') +
+    (hasExport ? '<div class="export-action"><div class="export-buttons">' + button('export', 'Download hotspot CSV', 'arrow-down-to-line', 'button button-primary full-width') +
     button('share', 'Share CSV', 'share-2', 'button button-secondary full-width') + '</div>' +
     '<p class="privacy-note">Share this summary with government teams. It contains area centres and counts.</p></div>' : '');
 }
