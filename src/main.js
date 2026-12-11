@@ -3,6 +3,7 @@ import '@fontsource/instrument-serif/latin-400.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import './hotspot-tabs.css';
+import { demoReports } from './demo.js';
 import { analyzeHotspots, analyzeZoneActivity, HOTZONE_RADIUS_METRES, MIN_HOTZONE_REPORTS, hotzoneCsv } from './hotzones.js';
 import { createCityMap } from './map.js';
 import { CITY_CENTER, PLACES } from './places.js';
@@ -22,6 +23,7 @@ import {
 const base = import.meta.env.BASE_URL;
 const root = document.querySelector('#app');
 const requestedView = new URLSearchParams(window.location.search).get('view');
+const demo = requestedView === 'demo';
 const hotCache = 'shaderoute:v3:active:' + (import.meta.env.VITE_SUPABASE_URL || 'local');
 const reportCache = hotCache + ':public-reports';
 const pendingKey = hotCache + ':push';
@@ -37,31 +39,36 @@ function remember(key, value) {
 }
 
 const state = {
-  tab: requestedView === 'updates' || requestedView === 'admin' ? requestedView : 'map',
-  active: shared ? read(hotCache) : [], publicReports: shared && !navigator.onLine ? read(reportCache) : [], hotspotTab: 'reports',
+  tab: demo ? 'hotspots' : requestedView === 'updates' || requestedView === 'admin' ? requestedView : 'map',
+  active: !demo && shared ? read(hotCache) : [],
+  publicReports: demo ? demoReports() : shared && !navigator.onLine ? read(reportCache) : [],
+  hotspotTab: demo ? 'zones' : 'reports',
   reports: [], notifications: [], guest: null, push: '',
-  loading: shared, loadError: '', mapReady: false, bundled: false, online: navigator.onLine,
+  loading: !demo && shared, loadError: '', mapReady: false, bundled: false, online: navigator.onLine,
   locating: false, location: null, accuracy: null, locatedAt: 0, interacted: false, locationLabel: '', draft: null, selected: null,
-  signedIn: false, adminNotice: '', pendingPush: read(pendingKey), refresh: null,
+  signedIn: false, adminNotice: '', pendingPush: demo ? [] : read(pendingKey), refresh: null,
 };
 
+if (demo) root.dataset.demo = '';
 root.innerHTML =
   '<div class="app-frame"><a class="skip-link" href="#panel">Skip to controls</a>' +
   '<header class="masthead"><button class="brand" type="button" data-action="map" aria-label="ShadeRoute home">' +
   '<img src="' + base + 'icons/icon.svg" alt="" width="39" height="39" /><span>Shade<span class="brand-accent">Route</span></span></button>' +
   '<div class="header-place">' + icon('map-pin') + '<span>Bengaluru</span></div><div class="header-actions">' +
-  '<button class="button header-install" type="button" data-action="install" aria-label="Install ShadeRoute">' + icon('smartphone') + '<span>Install app</span></button>' +
-  '<button class="icon-button subtle" type="button" data-action="about" aria-label="About ShadeRoute" title="About ShadeRoute">' + icon('circle-help') + '</button></div></header>' +
+  (demo ? '<span class="demo-badge">Demo data</span><a class="demo-live" href="' + base + '">Live app</a>' :
+    '<button class="button header-install" type="button" data-action="install" aria-label="Install ShadeRoute">' + icon('smartphone') + '<span>Install app</span></button>' +
+    '<button class="icon-button subtle" type="button" data-action="about" aria-label="About ShadeRoute" title="About ShadeRoute">' + icon('circle-help') + '</button>') +
+  '</div></header>' +
   '<main class="workspace"><section class="map-shell" aria-label="Bengaluru map"><div id="city-map"></div>' +
   '<div class="map-toolbar"><button type="button" class="search-trigger" data-action="search" aria-keyshortcuts="/">' +
   icon('search') + '<span>Find a neighbourhood</span><kbd>/</kbd></button><div id="map-badge" class="map-badge"></div></div>' +
   '<div id="map-status" class="map-status" role="status"><span class="spinner" aria-hidden="true"></span>Loading Bengaluru map…</div>' +
   '<div class="map-controls" role="group" aria-label="Map controls"><div class="zoom-controls">' +
   iconButton('zoom-in', 'Zoom in', 'plus', 'map-control') + iconButton('zoom-out', 'Zoom out', 'minus', 'map-control') + '</div>' +
-  iconButton('locate', 'Use my location', 'locate-fixed', 'map-control') + iconButton('overview', 'Show all Bengaluru', 'rotate-ccw', 'map-control') +
-  '</div><div class="map-caption"><span class="legend-swatch"></span> Reported hotspots</div></section>' +
+  (demo ? '' : iconButton('locate', 'Use my location', 'locate-fixed', 'map-control')) + iconButton('overview', 'Show all Bengaluru', 'rotate-ccw', 'map-control') +
+  '</div><div class="map-caption"><span class="legend-swatch"></span> ' + (demo ? 'Demo Hotzones' : 'Reported hotspots') + '</div></section>' +
   '<aside class="panel-shell" id="panel-shell"><section class="panel-content" id="panel" aria-label="ShadeRoute tools" tabindex="-1"></section></aside>' +
-  '<nav class="app-nav" aria-label="Main navigation">' + nav.map(([target, glyph, label]) =>
+  '<nav class="app-nav" aria-label="Main navigation">' + (demo ? nav.slice(0, 2) : nav).map(([target, glyph, label]) =>
     '<button class="nav-item" type="button" data-action="' + target + '">' + icon(glyph) + '<span>' + label + '</span></button>').join('') +
   '</nav></main></div><div class="toast" id="toast" role="status" aria-live="polite"></div>' +
   '<dialog class="dialog" id="search-dialog" aria-labelledby="search-title"><div class="dialog-header">' +
@@ -119,7 +126,7 @@ function reportMarkers() {
 }
 
 function showingHotzones() {
-  return state.selected?.kind === 'zone' || (state.tab === 'hotspots' && state.hotspotTab === 'zones');
+  return state.selected?.kind === 'zone' || (!state.selected && (demo || state.tab === 'hotspots') && state.hotspotTab === 'zones');
 }
 
 function reportsInGroup(ids) {
@@ -165,15 +172,15 @@ function render(focus = false) {
   });
   else if (page === 'detail' && current) {
     if (state.selected.kind === 'cluster') panel.innerHTML = clusterDetail(current);
-    else if (state.selected.kind === 'report') panel.innerHTML = reportDetail(current);
-    else panel.innerHTML = detail(current, reportsInGroup(new Set(current.reportIds)), analyzeZoneActivity([current]).get(current.id));
+    else if (state.selected.kind === 'report') panel.innerHTML = reportDetail(current, { demo });
+    else panel.innerHTML = detail(current, reportsInGroup(new Set(current.reportIds)), analyzeZoneActivity([current]).get(current.id), { demo });
   } else if (state.tab === 'hotspots') {
     const { zones } = grouping();
     const showZones = state.hotspotTab === 'zones';
     panel.innerHTML = hotspots({
       reports: sharedReports(), zones, analyses: showZones ? analyzeZoneActivity(zones) : undefined,
-      hasExport: showZones ? zones.length > 0 : state.active.length > 0, minimumReports: MIN_HOTZONE_REPORTS,
-      tab: state.hotspotTab, local: !shared, loading: state.loading, loadError: state.loadError,
+      hasExport: !demo && (showZones ? zones.length > 0 : state.active.length > 0), minimumReports: MIN_HOTZONE_REPORTS,
+      tab: state.hotspotTab, local: !shared, loading: state.loading, loadError: state.loadError, demo,
     });
   }
   else if (state.tab === 'updates') panel.innerHTML = activity({ ...state, local: !shared, areaAt: neighborhood });
@@ -181,10 +188,12 @@ function render(focus = false) {
   else if (state.tab === 'admin') panel.innerHTML = adminView({
     local: !shared, signedIn: state.signedIn, rows: state.active, notice: state.adminNotice, retryId: state.pendingPush[0],
   });
-  else panel.innerHTML = home({ count, areas: state.active.length, ready: state.mapReady, local: !shared, loading: state.loading, label: state.locationLabel });
+  else panel.innerHTML = demo ? '<div class="panel-heading"><h1 id="panel-title" tabindex="-1">Bengaluru Hotzones</h1></div>' +
+    '<button type="button" class="button button-primary full-width" data-action="hotspots">Browse demo Hotzones</button>' :
+    home({ count, areas: state.active.length, ready: state.mapReady, local: !shared, loading: state.loading, label: state.locationLabel });
 
   const badge = document.querySelector('#map-badge');
-  badge.textContent = !state.online ? 'Offline' : state.loadError && shared ? 'Sync unavailable' : state.locating ? 'Finding you…'
+  badge.textContent = demo ? 'Sample reports' : !state.online ? 'Offline' : state.loadError && shared ? 'Sync unavailable' : state.locating ? 'Finding you…'
     : !shared ? 'On this device' : state.bundled ? 'Bundled map' : 'Community map';
   const unread = state.notifications.filter((update) => !update.read_at).length;
   for (const item of document.querySelectorAll('.nav-item')) {
@@ -198,7 +207,7 @@ function render(focus = false) {
   paintIcons();
   if (focus) {
     panel.scrollTop = 0;
-    panel.querySelector(page === 'map' && phone.matches ? '#phone-title' : '#panel-title')?.focus({ preventScroll: true });
+    panel.querySelector(page === 'map' && phone.matches && !demo ? '#phone-title' : '#panel-title')?.focus({ preventScroll: true });
   }
 }
 
@@ -405,6 +414,7 @@ async function submit() {
 }
 
 function synchronize() {
+  if (demo) return;
   if (state.refresh) return state.refresh;
   state.refresh = (async () => {
     await flushQueue().catch(() => {});
@@ -620,12 +630,18 @@ const clickActions = {
   'retry-push': (id) => void deliver(id).then((message) => { state.adminNotice = message; render(); }),
 };
 
+const demoActions = new Set(['map', 'hotspots', 'hotspot-tab', 'open-hotspot', 'open-report', 'overview',
+  'zoom-in', 'zoom-out', 'search', 'choose-place', 'close-dialog']);
+
 root.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-action]');
-  if (button && !state.draft?.saving) clickActions[button.dataset.action]?.(button.dataset.value, button);
+  if (button && !state.draft?.saving && (!demo || demoActions.has(button.dataset.action))) {
+    clickActions[button.dataset.action]?.(button.dataset.value, button);
+  }
 });
 
 root.addEventListener('submit', (event) => {
+  if (demo) { event.preventDefault(); return; }
   if (event.target.id === 'resolve-form') { event.preventDefault(); void resolve(event.target); return; }
   if (event.target.id !== 'admin-form') return;
   event.preventDefault();
@@ -666,7 +682,7 @@ window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault
 window.addEventListener('online', () => { state.online = true; void synchronize(); });
 window.addEventListener('offline', () => { state.online = false; if (!state.draft) render(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void synchronize(); });
-if (shared) setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) void synchronize(); }, 30000);
+if (shared && !demo) setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) void synchronize(); }, 30000);
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register(base + 'sw.js').catch((error) => console.warn('Couldn’t prepare offline viewing.', error));
@@ -696,6 +712,6 @@ map = createCityMap(mapElement, {
   },
 });
 updateMap();
-locate({ automatic: true });
+if (!demo) locate({ automatic: true });
 void synchronize();
 if (state.tab === 'admin') void restoreAdmin();
