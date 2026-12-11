@@ -2,6 +2,7 @@ import {
   ArrowDownToLine, ArrowLeft, ArrowRight, Bell, ChartNoAxesColumnIncreasing, Check, ChevronRight, CircleHelp,
   Crosshair, Flame, LocateFixed, LockKeyhole, Map, MapPin, Minus, Plus, RotateCcw, Search, Share2, Smartphone, X, createIcons,
 } from 'lucide';
+import { HOTZONE_RADIUS_METRES } from './hotzones.js';
 
 export const icon = (name) => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
 export const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -133,7 +134,7 @@ export function hotspots({ reports, zones, hasExport, minimumReports, tab, local
   const showZones = tab === 'zones';
   const items = showZones ? zones : reports;
   const copy = showZones
-    ? 'Areas with ' + minimumReports + ' or more nearby reports, ranked highest first.'
+    ? 'Groups of ' + minimumReports + ' or more reports within ' + HOTZONE_RADIUS_METRES + ' m of the same point, ranked highest first.'
     : local ? 'Active reports saved on this device.' : 'Individual active reports, newest first.';
   const emptyCopy = showZones ? 'No areas have ' + minimumReports + ' active reports yet.' : 'No hotspots have been reported yet.';
 

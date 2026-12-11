@@ -122,7 +122,7 @@ function toggleLayers(map, ids, visible) {
 function addOverlays(map) {
   map.addSource(HEAT_SOURCE, {
     type: 'geojson', data: EMPTY, cluster: true, maxzoom: MAX_MAP_ZOOM + 1,
-    clusterMaxZoom: MAX_MAP_ZOOM, clusterRadius: 66,
+    clusterMaxZoom: CLUSTER_DETAIL_ZOOM - 1, clusterRadius: 66,
     clusterProperties: { reportCount: ['+', ['get', 'count']] },
   });
   map.addSource('user-location', { type: 'geojson', data: EMPTY });
@@ -136,6 +136,7 @@ function addOverlays(map) {
   });
   map.addLayer({
     id: HEAT_MARKER, type: 'circle', source: HEAT_SOURCE,
+    layout: { 'circle-sort-key': count },
     paint: {
       'circle-color': ['step', count, '#b54c32', 10, '#a83b29', 25, '#963421'],
       'circle-radius': size, 'circle-stroke-color': '#fff9ed', 'circle-stroke-width': 1.6,
@@ -145,7 +146,7 @@ function addOverlays(map) {
     id: 'hotspot-label', type: 'symbol', source: HEAT_SOURCE,
     layout: {
       'text-field': ['to-string', count], 'text-font': ['Noto Sans Regular'], 'text-size': ['step', count, 13, 1000, 10],
-      'text-allow-overlap': true, 'text-ignore-placement': true,
+      'symbol-sort-key': ['-', count],
     },
     paint: { 'text-color': '#fffdf6', 'text-halo-color': '#a83b29', 'text-halo-width': 0.45 },
   });
@@ -287,7 +288,20 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
     for (const layer of LIVE_LAYERS) map.addLayer(withoutNullFilter(layer), 'local-paper');
   }
 
-  const hit = point => map.queryRenderedFeatures([[point.x - 7, point.y - 7], [point.x + 7, point.y + 7]], { layers: [HEAT_MARKER] })[0];
+  function hit(point) {
+    const candidates = map.queryRenderedFeatures([[point.x - 7, point.y - 7], [point.x + 7, point.y + 7]], { layers: [HEAT_MARKER] });
+    let closest;
+    let bestDistance = Infinity;
+    for (const candidate of candidates) {
+      const center = map.project(candidate.geometry.coordinates);
+      const distance = Math.hypot(center.x - point.x, center.y - point.y);
+      if (distance < bestDistance) {
+        closest = candidate;
+        bestDistance = distance;
+      }
+    }
+    return closest;
+  }
 
   async function openCluster(target) {
     const source = map.getSource(HEAT_SOURCE);
