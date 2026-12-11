@@ -34,6 +34,7 @@ export function iconButton(action, label, glyph, className = 'icon-button subtle
 const counts = new Intl.NumberFormat('en-IN');
 export const reportCount = (count) => counts.format(count) + (count === 1 ? ' report' : ' reports');
 const dateFormat = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+const dayFormat = new Intl.DateTimeFormat('en-IN', { weekday: 'short', timeZone: 'Asia/Kolkata' });
 function when(time) {
   const value = Date.parse(time);
   return Number.isFinite(value) ? dateFormat.format(value) : '';
@@ -73,14 +74,40 @@ export function placement({ label, valid, saving, failure, accuracy, accuracyLim
     button('submit', saving ? 'Saving report…' : 'Submit hotspot', 'check', 'button button-hot full-width', { disabled: saving || !valid });
 }
 
-export function detail(item, reports = []) {
+export function detail(item, reports = [], analysis) {
+  const latest = when(item.last_reported_at);
   return '<div class="detail-top"><span class="detail-icon heat-icon">' + icon('flame') + '</span>' +
-    iconButton('map', 'Close hotzone', 'x') + '</div><p class="section-kicker">HOTZONE</p>' +
+    button('hotspots', 'Back to Hotzones', 'arrow-left', 'button button-small button-secondary') +
+    '</div><p class="section-kicker">HOTZONE</p>' +
     '<h1 id="panel-title" class="detail-title" tabindex="-1">' + escapeHtml(item.label) + '</h1>' +
-    '<p class="detail-meta">' + reportCount(item.count) + ' from this area</p>' +
-    '<p class="detail-description">Last reported ' + when(item.last_reported_at) + '. This marker is at the centre of the zone.</p>' +
-    (reports.length ? nearbyReportList(reports) : '') +
-    button('mark', 'Mark a hotspot', 'map-pin', 'button button-hot full-width');
+    '<p class="detail-description">Active reports within ' + HOTZONE_RADIUS_METRES + ' m of this point.' +
+    (latest ? ' Last reported on ' + latest + '.' : '') + '</p>' +
+    hotzoneActivity(item.count, analysis) +
+    (reports.length ? '<h2 class="hotzone-section-title">Reports in this zone</h2>' + nearbyReportList(reports) : '') +
+    button('mark', 'Mark a hotspot', 'map-pin', 'button button-hot full-width hotzone-mark');
+}
+
+function hotzoneActivity(total, analysis) {
+  const metrics = [['Active reports', total]];
+  if (analysis) {
+    metrics.push(['Last 7 days', analysis.recentCount], ['Days with reports', analysis.activeDays]);
+  }
+  return '<dl class="hotzone-metrics">' + metrics.map(([label, value]) =>
+    '<div><dt>' + label + '</dt><dd>' + counts.format(value) + '</dd></div>').join('') + '</dl>' +
+    (analysis?.days.length ? hotzoneChart(analysis.days) : '');
+}
+
+function hotzoneChart(days) {
+  const peak = Math.max(1, ...days.map(({ count }) => count));
+  return '<section class="hotzone-chart"><h2 class="hotzone-section-title">Reports by day</h2>' +
+    '<ol class="hotzone-chart-days" aria-label="Active reports by day, last 7 days in Bengaluru">' +
+    days.map(({ date, count }) =>
+      '<li><span class="sr-only">' + reportCount(count) + ' on ' + when(date) + '</span>' +
+      '<span class="hotzone-day-count" aria-hidden="true">' + counts.format(count) + '</span>' +
+      '<span class="hotzone-day-track" aria-hidden="true"><span class="hotzone-day-bar" style="--bar-height:' +
+      (count / peak * 100) + '%"></span></span>' +
+      '<span class="hotzone-day-label" aria-hidden="true">' + dayFormat.format(Date.parse(date)) + '</span></li>'
+    ).join('') + '</ol></section>';
 }
 
 export function clusterDetail({ reports }) {
@@ -112,6 +139,14 @@ function hotspotRow(item, type) {
     '<span class="rank-total">' + reportCount(item.count) + '</span>' + icon('chevron-right') + '</button></li>';
 }
 
+function hotzoneRow(item, analysis) {
+  return '<li><button class="item-button hotzone-row" type="button" data-action="open-hotspot" data-value="' + escapeHtml(item.id) + '">' +
+    '<span class="item-icon heat-icon">' + icon('flame') + '</span><span class="item-copy"><strong>' + escapeHtml(item.label) +
+    '</strong><small>' + (analysis ? reportCount(analysis.recentCount) + ' in the last 7 days' : when(item.last_reported_at)) + '</small></span>' +
+    '<span class="hotzone-row-total"><strong>' + counts.format(item.count) + '</strong><small>active</small></span>' +
+    icon('chevron-right') + '</button></li>';
+}
+
 function reportRow(item) {
   const date = when(item.reportedOn);
   const location = item.precise || item.isOwn ? 'Reported spot' : 'Approximate area';
@@ -130,11 +165,11 @@ function hotspotTab(tab, value, label, total) {
     '<span>' + label + '</span><span class="hotspot-tab-count" aria-hidden="true">' + counts.format(total) + '</span></button>';
 }
 
-export function hotspots({ reports, zones, hasExport, minimumReports, tab, local, loading, loadError }) {
+export function hotspots({ reports, zones, analyses, hasExport, minimumReports, tab, local, loading, loadError }) {
   const showZones = tab === 'zones';
   const items = showZones ? zones : reports;
   const copy = showZones
-    ? 'Each zone counts all active reports within ' + HOTZONE_RADIUS_METRES + ' m of its centre. Zones with ' + minimumReports + ' or more are ranked highest first.'
+    ? 'Hotzones rank areas with ' + minimumReports + ' or more active reports within ' + HOTZONE_RADIUS_METRES + ' m, highest count first. Nearby zones can share reports.'
     : local ? 'Active reports saved on this device.' : 'Individual active reports, newest first.';
   const emptyCopy = showZones ? 'No areas have ' + minimumReports + ' active reports yet.' : 'No hotspots have been reported yet.';
 
@@ -144,12 +179,16 @@ export function hotspots({ reports, zones, hasExport, minimumReports, tab, local
     hotspotTab(tab, 'zones', 'Hotzones', zones.length) + '</div>' +
     '<p class="panel-description hotspot-section-intro">' + copy + '</p>' +
     (loadError ? '<p class="form-error" role="status">' + escapeHtml(loadError) + '</p>' : '') +
-    (items.length ? '<ul class="item-list" aria-label="' + (showZones ? 'Hotzones' : 'Active reports') + '">' +
-      items.map((item) => showZones ? hotspotRow(item, 'open-hotspot') : reportRow(item)).join('') + '</ul>' :
+    (items.length ? (showZones ? '<ol class="item-list" aria-label="Hotzones">' +
+      zones.map((item) => hotzoneRow(item, analyses?.get(item.id))).join('') + '</ol>' :
+      '<ul class="item-list" aria-label="Active reports">' + reports.map(reportRow).join('') + '</ul>') :
       loading ? '<p class="empty-state" role="status">Checking for community reports…</p>' : loadError ? '' : empty(emptyCopy)) +
-    (hasExport ? '<div class="export-action"><div class="export-buttons">' + button('export', 'Download hotspot CSV', 'arrow-down-to-line', 'button button-primary full-width') +
+    (hasExport ? '<div class="export-action"><div class="export-buttons">' +
+    button('export', showZones ? 'Download Hotzones CSV' : 'Download hotspot CSV', 'arrow-down-to-line', 'button button-primary full-width') +
     button('share', 'Share CSV', 'share-2', 'button button-secondary full-width') + '</div>' +
-    '<p class="privacy-note">Share this summary with government teams. It contains area centres and counts.</p></div>' : '');
+    '<p class="privacy-note">' + (showZones
+      ? 'Includes zone centres, report counts and seven-day activity. A report can count in overlapping zones.'
+      : 'Share this summary with government teams. It contains area centres and counts.') + '</p></div>' : '');
 }
 
 export function activity({ reports, notifications, local, push, areaAt, loadError }) {

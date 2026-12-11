@@ -22,11 +22,31 @@ const HEAT_SOURCE = 'hotspots';
 const HEAT_HALO = 'hotspot-halo';
 const HEAT_MARKER = 'hotspot-marker';
 const FOCUS_SOURCE = 'focused-hotspot';
+const EARTH_RADIUS_METRES = 6_371_008.8;
 
 const zoomValue = (low, lowValue, high, highValue) => ['interpolate', ['linear'], ['zoom'], low, lowValue, high, highValue];
 const propIs = (name, value) => ['==', ['get', name], value];
 const feature = (type, coordinates, properties = {}) => ({ type: 'Feature', geometry: { type, coordinates }, properties });
 const collection = features => ({ type: 'FeatureCollection', features });
+
+function geographicRing([longitude, latitude], radiusMetres) {
+  const radians = Math.PI / 180;
+  const centerLatitude = latitude * radians;
+  const angularDistance = radiusMetres / EARTH_RADIUS_METRES;
+  const coordinates = [];
+  const segments = 64;
+
+  for (let step = 0; step < segments; step += 1) {
+    const bearing = step * 2 * Math.PI / segments;
+    const ringLatitude = Math.asin(Math.sin(centerLatitude) * Math.cos(angularDistance)
+      + Math.cos(centerLatitude) * Math.sin(angularDistance) * Math.cos(bearing));
+    const longitudeOffset = Math.atan2(Math.sin(bearing) * Math.sin(angularDistance) * Math.cos(centerLatitude),
+      Math.cos(angularDistance) - Math.sin(centerLatitude) * Math.sin(ringLatitude));
+    coordinates.push([longitude + longitudeOffset / radians, ringLatitude / radians]);
+  }
+  coordinates.push(coordinates[0]);
+  return feature('LineString', coordinates);
+}
 
 function fillLayer(id, source, sourceLayer, filter, color, outline = color) {
   return {
@@ -123,13 +143,17 @@ function addOverlays(map) {
   map.addSource(HEAT_SOURCE, {
     type: 'geojson', data: EMPTY, cluster: true, maxzoom: MAX_MAP_ZOOM + 1,
     clusterMaxZoom: CLUSTER_DETAIL_ZOOM - 1, clusterRadius: 66,
-    clusterProperties: { reportCount: ['+', ['get', 'count']] },
+    clusterProperties: { reportCount: ['+', ['get', 'count']], zoneCount: ['+', ['get', 'zoneUnit']] },
   });
   map.addSource('user-location', { type: 'geojson', data: EMPTY });
   map.addSource(FOCUS_SOURCE, { type: 'geojson', data: EMPTY, maxzoom: MAX_MAP_ZOOM + 1 });
 
-  const count = ['coalesce', ['get', 'reportCount'], ['get', 'count'], 0];
-  const size = ['step', count, 13, 3, 16, 10, 19, 25, 23, 70, 27];
+  const zoneCount = ['coalesce', ['get', 'zoneCount'], 0];
+  const isZoneCluster = ['>', zoneCount, 0];
+  const reportCount = ['coalesce', ['get', 'reportCount'], ['get', 'count'], 0];
+  const count = ['case', isZoneCluster, zoneCount, reportCount];
+  const size = ['case', isZoneCluster, ['step', zoneCount, 25, 10, 28, 100, 31, 1000, 34],
+    ['step', reportCount, 13, 3, 16, 10, 19, 25, 23, 70, 27]];
   map.addLayer({
     id: HEAT_HALO, type: 'circle', source: HEAT_SOURCE,
     paint: { 'circle-color': '#e49271', 'circle-radius': ['+', size, 5], 'circle-opacity': 0.36 },
@@ -145,7 +169,8 @@ function addOverlays(map) {
   map.addLayer({
     id: 'hotspot-label', type: 'symbol', source: HEAT_SOURCE,
     layout: {
-      'text-field': ['to-string', count], 'text-font': ['Noto Sans Regular'], 'text-size': ['step', count, 13, 1000, 10],
+      'text-field': ['case', isZoneCluster, ['concat', ['to-string', zoneCount], ' zones'], ['to-string', reportCount]],
+      'text-font': ['Noto Sans Regular'], 'text-size': ['case', isZoneCluster, 11, ['step', reportCount, 13, 1000, 10]],
       'symbol-sort-key': ['-', count],
     },
     paint: { 'text-color': '#fffdf6', 'text-halo-color': '#a83b29', 'text-halo-width': 0.45 },
@@ -154,8 +179,10 @@ function addOverlays(map) {
   map.addLayer({ id: 'location-dot', type: 'circle', source: 'user-location', paint: { 'circle-color': '#286bb4', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, HEAT_HALO);
   map.addLayer({
     id: 'focused-hotspot-ring', type: 'circle', source: FOCUS_SOURCE,
+    filter: ['==', ['geometry-type'], 'Point'],
     paint: { 'circle-radius': 18, 'circle-color': 'transparent', 'circle-stroke-width': 2, 'circle-stroke-color': '#853624' },
   });
+  map.addLayer(lineLayer('focused-hotzone-radius', FOCUS_SOURCE, null, ['==', ['geometry-type'], 'LineString'], '#853624', 2.5));
 }
 
 export function createCityMap(container, { onSelect, onClusterSelect, onMapClick, onReady, onViewChange, onError, onBasemapChange, startOffline = false } = {}) {
@@ -169,11 +196,12 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   let overviewReady = false;
   let basemap;
   let hotspots = [];
+  let showingZones = false;
   let hotspotRevision = 0;
   let placementPin;
   let onPinChange;
   let userLocation = null;
-  let focusedLocation = null;
+  let focusedFeatures = [];
   let nextView;
 
   const getCenter = () => map?.getCenter().toArray() ?? [...CITY_CENTER];
@@ -193,7 +221,7 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
     const points = hotspots
       .filter(({ coordinates, count }) => Array.isArray(coordinates) && coordinates.length === 2
         && coordinates.every(Number.isFinite) && Number.isSafeInteger(count) && count > 0)
-      .map(({ id, coordinates, count }) => feature('Point', coordinates, { id, count }));
+      .map(({ id, coordinates, count }) => feature('Point', coordinates, { id, count, zoneUnit: showingZones ? 1 : 0 }));
     write(HEAT_SOURCE, points);
   }
 
@@ -347,9 +375,10 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
       ready = true;
       updateHotspots();
       write('user-location', userLocation ? [feature('Point', userLocation)] : []);
-      write(FOCUS_SOURCE, focusedLocation ? [feature('Point', focusedLocation)] : []);
-      if (nextView) map.jumpTo(nextView);
-      else reset(0);
+      write(FOCUS_SOURCE, focusedFeatures);
+      if (!nextView) reset(0);
+      else if (nextView.offset) map.easeTo({ ...nextView, duration: 0 });
+      else map.jumpTo(nextView);
       startLive();
       startLocal();
       if (overviewReady && !liveActive) announceBasemap('local');
@@ -397,23 +426,26 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   }
 
   return {
-    setHotspots(nextHotspots = []) {
+    setHotspots(nextHotspots = [], { zones = false } = {}) {
       hotspots = nextHotspots;
+      showingZones = zones;
       hotspotRevision += 1;
       updateHotspots();
     },
-    setFocusedLocation(coordinates) {
-      focusedLocation = coordinates;
-      write(FOCUS_SOURCE, coordinates ? [feature('Point', coordinates)] : []);
+    setFocusedLocation(coordinates, { radiusMetres } = {}) {
+      focusedFeatures = coordinates ? [Number.isFinite(radiusMetres) && radiusMetres > 0
+        ? geographicRing(coordinates, radiusMetres) : feature('Point', coordinates)] : [];
+      write(FOCUS_SOURCE, focusedFeatures);
     },
     beginPin,
     setPin(coordinates) {
       placementPin?.setLngLat(coordinates);
     },
     endPin,
-    flyTo(coordinates, zoom = 14.1) {
-      if (ready) map.flyTo({ center: coordinates, zoom, duration: 650 });
-      else nextView = { center: coordinates, zoom };
+    flyTo(coordinates, zoom = 14.1, { offset } = {}) {
+      const view = { center: coordinates, zoom, ...(offset && { offset }) };
+      if (ready) map.flyTo({ ...view, duration: 650 });
+      else nextView = view;
     },
     reset: () => reset(),
     getCenter,

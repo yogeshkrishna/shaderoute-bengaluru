@@ -3,7 +3,7 @@ import '@fontsource/instrument-serif/latin-400.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import './hotspot-tabs.css';
-import { groupNearbyReports, MIN_HOTZONE_REPORTS, rankHotzones } from './hotzones.js';
+import { analyzeHotspots, analyzeZoneActivity, HOTZONE_RADIUS_METRES, MIN_HOTZONE_REPORTS, hotzoneCsv } from './hotzones.js';
 import { createCityMap } from './map.js';
 import { CITY_CENTER, PLACES } from './places.js';
 import {
@@ -90,33 +90,23 @@ let reviewedCell;
 let resolving = false;
 const MAX_GPS_ACCURACY = 65;
 const GPS_FRESH_FOR = 15_000;
-let rankedFeed;
-let rankedGroups = [];
-let hotzoneFeed;
-let rankedZones = [];
+let analyzedFeed;
+let analysis;
 
 const sharedReports = () => reportsForMap(state.publicReports, state.reports);
 
-function reportGroups() {
-  if (rankedFeed !== state.publicReports) {
-    rankedFeed = state.publicReports;
-    rankedGroups = groupNearbyReports(rankedFeed);
+function grouping() {
+  if (analyzedFeed !== state.publicReports) {
+    analyzedFeed = state.publicReports;
+    analysis = analyzeHotspots(analyzedFeed);
   }
-  return rankedGroups;
-}
-
-function hotzones() {
-  if (hotzoneFeed !== state.publicReports) {
-    hotzoneFeed = state.publicReports;
-    rankedZones = rankHotzones(hotzoneFeed);
-  }
-  return rankedZones;
+  return analysis;
 }
 
 function reportMarkers() {
   const reports = new Map(sharedReports().map((report) => [report.id, report]));
   const markers = [];
-  for (const group of reportGroups()) {
+  for (const group of grouping().groups) {
     if (group.count > 1) markers.push(group);
     else {
       const report = reports.get(group.id);
@@ -142,14 +132,16 @@ function selectedEntry() {
     const reports = reportsInGroup(state.selected.reportIds);
     return reports.length ? { reports } : null;
   }
-  const items = state.selected.kind === 'report' ? sharedReports() : hotzones();
+  const items = state.selected.kind === 'report' ? sharedReports() : grouping().zones;
   return items.find((item) => item.id === state.selected.id);
 }
 
 function updateMap() {
-  const items = showingHotzones() ? hotzones() : reportMarkers();
-  map?.setHotspots(items);
-  map?.setFocusedLocation(state.selected?.kind === 'report' ? selectedEntry()?.coordinates : null);
+  const zones = showingHotzones();
+  map?.setHotspots(zones ? grouping().zones : reportMarkers(), { zones });
+  const selection = state.selected?.kind;
+  const point = selection === 'report' || selection === 'zone' ? selectedEntry()?.coordinates : null;
+  map?.setFocusedLocation(point, selection === 'zone' ? { radiusMetres: HOTZONE_RADIUS_METRES } : undefined);
 }
 
 function toast(message) {
@@ -174,12 +166,16 @@ function render(focus = false) {
   else if (page === 'detail' && current) {
     if (state.selected.kind === 'cluster') panel.innerHTML = clusterDetail(current);
     else if (state.selected.kind === 'report') panel.innerHTML = reportDetail(current);
-    else panel.innerHTML = detail(current, reportsInGroup(new Set(current.reportIds)));
+    else panel.innerHTML = detail(current, reportsInGroup(new Set(current.reportIds)), analyzeZoneActivity([current]).get(current.id));
+  } else if (state.tab === 'hotspots') {
+    const { zones } = grouping();
+    const showZones = state.hotspotTab === 'zones';
+    panel.innerHTML = hotspots({
+      reports: sharedReports(), zones, analyses: showZones ? analyzeZoneActivity(zones) : undefined,
+      hasExport: showZones ? zones.length > 0 : state.active.length > 0, minimumReports: MIN_HOTZONE_REPORTS,
+      tab: state.hotspotTab, local: !shared, loading: state.loading, loadError: state.loadError,
+    });
   }
-  else if (state.tab === 'hotspots') panel.innerHTML = hotspots({
-    reports: sharedReports(), zones: hotzones(), hasExport: state.active.length > 0, minimumReports: MIN_HOTZONE_REPORTS,
-    tab: state.hotspotTab, local: !shared, loading: state.loading, loadError: state.loadError,
-  });
   else if (state.tab === 'updates') panel.innerHTML = activity({ ...state, local: !shared, areaAt: neighborhood });
   else if (state.tab === 'about') panel.innerHTML = information(!shared);
   else if (state.tab === 'admin') panel.innerHTML = adminView({
@@ -217,14 +213,20 @@ function showTab(tab) {
   if (tab === 'admin') void restoreAdmin();
 }
 
-function openHotspot(id, center = true) {
-  const item = hotzones().find((entry) => entry.id === id);
+function openHotspot(id) {
+  const item = grouping().zones.find((entry) => entry.id === id);
   if (!item || state.draft) return;
+  state.interacted = true;
   state.selected = { kind: 'zone', id: item.id };
   state.tab = 'map';
   updateMap();
-  if (center) map?.flyTo(item.coordinates, Math.max(14.7, map.getZoom()));
   render(true);
+  if (phone.matches) {
+    const visibleHeight = mapElement.clientHeight - panelShell.offsetHeight;
+    // Leave room for the map toolbar above the roughly 105 px diameter at zoom 17.6.
+    const scale = Math.max(0.44, Math.min(1, (visibleHeight - 105) / 105));
+    map?.flyTo(item.coordinates, 17.6 + Math.log2(scale), { offset: [0, 22 - panelShell.offsetHeight / 2] });
+  } else map?.flyTo(item.coordinates, Math.max(17.6, map.getZoom()));
 }
 
 function openReport(id, center = true) {
@@ -239,7 +241,8 @@ function openReport(id, center = true) {
 
 function openReportCluster(ids) {
   if (state.draft) return;
-  const visibleGroups = showingHotzones() ? hotzones() : reportGroups();
+  const { zones, groups: reportGroups } = grouping();
+  const visibleGroups = showingHotzones() ? zones : reportGroups;
   const groups = new Map(visibleGroups.map((group) => [group.id, group.reportIds]));
   const reportIds = new Set(ids.flatMap((id) => groups.get(id) ?? [id]));
   if (!reportsInGroup(reportIds).length) return;
@@ -250,8 +253,8 @@ function openReportCluster(ids) {
 }
 
 function selectMapMarker({ id }) {
-  if (showingHotzones()) openHotspot(id, false);
-  else if (reportGroups().some((group) => group.id === id && group.count > 1)) openReportCluster([id]);
+  if (showingHotzones()) openHotspot(id);
+  else if (grouping().groups.some((group) => group.id === id && group.count > 1)) openReportCluster([id]);
   else openReport(id, false);
 }
 
@@ -552,22 +555,34 @@ async function install() {
   document.querySelector('#install-dialog').showModal();
 }
 
+function csvExport() {
+  if (showingHotzones()) {
+    const { zones } = grouping();
+    return zones.length ? { content: hotzoneCsv(zones), name: 'shaderoute-bengaluru-hotzones.csv', title: 'ShadeRoute Bengaluru Hotzones' } : null;
+  }
+  return state.active.length ? {
+    content: hotspotCsv(state.active), name: 'shaderoute-bengaluru-hotspots.csv', title: 'ShadeRoute Bengaluru hotspots',
+  } : null;
+}
+
 function exportCsv() {
-  if (!state.active.length) return;
-  const url = URL.createObjectURL(new Blob([hotspotCsv(state.active)], { type: 'text/csv;charset=utf-8' }));
+  const file = csvExport();
+  if (!file) return;
+  const url = URL.createObjectURL(new Blob([file.content], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'shaderoute-bengaluru-hotspots.csv';
+  link.download = file.name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1200);
-  toast('Hotspot summary downloaded.');
+  toast('Report summary downloaded.');
 }
 
 async function shareCsv() {
-  if (!state.active.length) return;
-  const file = new File([hotspotCsv(state.active)], 'shaderoute-bengaluru-hotspots.csv', { type: 'text/csv' });
+  const summary = csvExport();
+  if (!summary) return;
+  const file = new File([summary.content], summary.name, { type: 'text/csv;charset=utf-8' });
   if (!navigator.canShare?.({ files: [file] })) { exportCsv(); return; }
-  try { await navigator.share({ files: [file], title: 'ShadeRoute Bengaluru hotspots' }); }
+  try { await navigator.share({ files: [file], title: summary.title }); }
   catch (error) { if (error.name !== 'AbortError') exportCsv(); }
 }
 
