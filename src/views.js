@@ -1,6 +1,6 @@
 import {
   ArrowDownToLine, ArrowLeft, ArrowRight, Bell, ChartNoAxesColumnIncreasing, Check, ChevronRight, CircleHelp,
-  Crosshair, Flame, LocateFixed, LockKeyhole, Map, MapPin, Minus, Plus, RotateCcw, Search, Share2, Smartphone, Snowflake, X, createIcons,
+  Crosshair, Flame, LocateFixed, LockKeyhole, Map, MapPin, Minus, Plus, RotateCcw, Search, Share2, Smartphone, Snowflake, TreeDeciduous, X, createIcons,
 } from 'lucide';
 import { HOTZONE_RADIUS_METRES } from './hotzones.js';
 
@@ -14,7 +14,7 @@ export function paintIcons() {
     attrs: { 'aria-hidden': 'true', 'stroke-width': '1.8' },
     icons: {
       ArrowDownToLine, ArrowLeft, ArrowRight, Bell, ChartNoAxesColumnIncreasing, Check, ChevronRight, CircleHelp,
-      Crosshair, Flame, LocateFixed, LockKeyhole, Map, MapPin, Minus, Plus, RotateCcw, Search, Share2, Smartphone, Snowflake, X,
+      Crosshair, Flame, LocateFixed, LockKeyhole, Map, MapPin, Minus, Plus, RotateCcw, Search, Share2, Smartphone, Snowflake, TreeDeciduous, X,
     },
   });
 }
@@ -174,6 +174,30 @@ export function reportDetail(item, { backLabel } = {}) {
     button('mark', 'Mark a ' + words.spot, 'map-pin', 'button full-width ' + words.button);
 }
 
+export function coolPlaceDetail(place, { backLabel, ready }) {
+  return '<div class="detail-top"><span class="detail-icon shade-icon">' + icon('tree-deciduous') + '</span>' +
+    detailBack(backLabel, 'Close shaded place') + '</div><p class="section-kicker">PUBLIC SHADE</p>' +
+    '<h1 id="panel-title" class="detail-title" tabindex="-1">' + escapeHtml(place.name) + '</h1>' +
+    '<p class="detail-meta">' + escapeHtml(place.area) + '</p>' +
+    '<p class="detail-description">' + escapeHtml(place.description) + '</p>' +
+    '<p class="privacy-note">Shade varies by time of day. ' +
+    '<a class="cool-place-source" href="' + escapeHtml(place.sourceUrl) + '" target="_blank" rel="noopener noreferrer">' +
+    escapeHtml(place.sourceName) + '</a></p>' +
+    button('report-cool-place', 'Report a cool spot here', 'map-pin', 'button button-cool full-width hotzone-mark', { disabled: !ready });
+}
+
+function shadedPlaces(places) {
+  if (!places.length) return '';
+  return '<section class="cool-place-section" aria-labelledby="cool-places-title"><div class="cool-place-header">' +
+    '<h2 id="cool-places-title">Shaded public places</h2>' +
+    button('show-cool-place-map', 'View on map', 'map', 'button button-small button-secondary') + '</div>' +
+    '<ul class="item-list" aria-label="Shaded public places">' + places.map((place) =>
+      '<li><button type="button" class="item-button cool-place-row" data-action="open-cool-place" data-value="' + escapeHtml(place.id) + '">' +
+      '<span class="item-icon shade-icon">' + icon('tree-deciduous') + '</span><span class="item-copy"><strong>' +
+      escapeHtml(place.name) + '</strong><small>' + escapeHtml(place.area) + '</small></span>' + icon('chevron-right') + '</button></li>'
+    ).join('') + '</ul></section>';
+}
+
 function hotspotRow(item, type) {
   const status = when(item.last_reported_at);
   const words = labelsFor(item.kind);
@@ -219,7 +243,7 @@ function reportKindSelector(currentKind, kind, label, glyph) {
 }
 
 export function hotspots({
-  reports, zones, analyses, hasExport, minimumReports, tab, local, loading, loadError, kind = 'hot',
+  reports, zones, analyses, hasExport, minimumReports, tab, local, loading, loadError, kind = 'hot', places = [],
 }) {
   const words = labelsFor(kind);
   const showZones = tab === 'zones';
@@ -227,7 +251,9 @@ export function hotspots({
   const copy = showZones
     ? words.zones + ' rank areas with ' + minimumReports + ' or more active reports within ' + HOTZONE_RADIUS_METRES + ' m, highest count first. Nearby zones can share reports.'
     : local ? 'Active reports saved on this device.' : 'Individual active reports, newest first.';
-  const emptyCopy = showZones ? 'No areas have ' + minimumReports + ' active reports yet.' : 'No ' + words.spots.toLowerCase() + ' have been reported yet.';
+  const emptyCopy = kind === 'cool' && showZones
+    ? 'Coolzones appear when ' + minimumReports + ' resident reports fall within ' + HOTZONE_RADIUS_METRES + ' m.'
+    : showZones ? 'No areas have ' + minimumReports + ' active reports yet.' : 'No ' + words.spots.toLowerCase() + ' have been reported yet.';
 
   return heading(words.spots, local ? 'ON THIS DEVICE' : 'COMMUNITY REPORTS') +
     '<div class="report-kind-selector" role="group" aria-label="Report type">' +
@@ -238,6 +264,7 @@ export function hotspots({
     '<p class="panel-description hotspot-section-intro">' + copy + '</p>' +
     (showZones && zones.length
       ? button('show-hotzone-map', 'View ' + words.zones + ' on map', 'map', 'button button-secondary full-width show-hotzone-map') : '') +
+    shadedPlaces(places) +
     (loadError ? '<p class="form-error" role="status">' + escapeHtml(loadError) + '</p>' : '') +
     (items.length ? (showZones ? '<ol class="item-list" aria-label="' + words.zones + '">' +
       zones.map((item) => hotzoneRow(item, analyses?.get(item.id), kind)).join('') + '</ol>' :

@@ -3,6 +3,7 @@ import '@fontsource/instrument-serif/latin-400.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import './hotspot-tabs.css';
+import { COOL_PLACES } from './cool-places.js';
 import { analyzeHotspots, analyzeZoneActivity, HOTZONE_RADIUS_METRES, MIN_HOTZONE_REPORTS, hotzoneCsv } from './hotzones.js';
 import { createCityMap } from './map.js';
 import { CITY_CENTER, PLACES } from './places.js';
@@ -15,7 +16,7 @@ import {
   getResolutionPushStatus, listPendingPushResolutions, sendResolutionPush, subscribeToResolutionPush, unsubscribeFromResolutionPush,
 } from './push.js';
 import {
-  activity, adminView, clusterDetail, detail, escapeHtml, home, hotspots, hotzoneMapView, icon, iconButton,
+  activity, adminView, clusterDetail, coolPlaceDetail, detail, escapeHtml, home, hotspots, hotzoneMapView, icon, iconButton,
   information, paintIcons, placement, reportCount, reportDetail,
 } from './views.js';
 
@@ -65,7 +66,8 @@ root.innerHTML =
   '<div class="map-controls" role="group" aria-label="Map controls"><div class="zoom-controls">' +
   iconButton('zoom-in', 'Zoom in', 'plus', 'map-control') + iconButton('zoom-out', 'Zoom out', 'minus', 'map-control') + '</div>' +
   iconButton('locate', 'Use my location', 'locate-fixed', 'map-control') + iconButton('overview', 'Show all Bengaluru', 'rotate-ccw', 'map-control') +
-  '</div><div class="map-caption"><span class="legend-swatch"></span> <span id="map-caption-label"></span></div></section>' +
+  '</div><div class="map-caption"><span class="legend-swatch"></span> <span id="map-caption-label"></span>' +
+  '<span class="cool-place-key" hidden><span class="cool-place-symbol" aria-hidden="true">P</span> Public shade</span></div></section>' +
   '<aside class="panel-shell" id="panel-shell"><section class="panel-content" id="panel" aria-label="ShadeRoute tools" tabindex="-1"></section></aside>' +
   '<nav class="app-nav" aria-label="Main navigation">' + nav.map(([target, glyph, label]) =>
     '<button class="nav-item" type="button" data-action="' + target + '">' + icon(glyph) + '<span>' + label + '</span></button>').join('') +
@@ -140,6 +142,7 @@ function reportsInGroup(ids) {
 
 function selectedEntry() {
   if (!state.selected) return null;
+  if (state.selected.kind === 'place') return COOL_PLACES.find((place) => place.id === state.selected.id);
   if (state.selected.kind === 'cluster') {
     const reports = reportsInGroup(state.selected.reportIds);
     return reports.length ? { reports } : null;
@@ -151,10 +154,15 @@ function selectedEntry() {
 function updateMap() {
   const zones = showingHotzones();
   const selection = state.selected?.kind;
-  const selected = selection === 'report' || selection === 'zone' ? selectedEntry() : null;
+  const selected = selection === 'report' || selection === 'zone' || selection === 'place' ? selectedEntry() : null;
   map?.setHotspots(zones ? grouping().zones : reportMarkers(), { zones, kind: state.kind });
+  map?.setCoolPlaces(showingCoolPlaces() ? COOL_PLACES : []);
   map?.setFocusedLocation(selected?.coordinates, { kind: state.kind,
     radiusMetres: selection === 'zone' ? HOTZONE_RADIUS_METRES : undefined });
+}
+
+function showingCoolPlaces() {
+  return state.kind === 'cool' && !state.draft && (state.tab === 'map' || state.tab === 'hotspots');
 }
 
 function toast(message) {
@@ -205,7 +213,10 @@ function render(focus = false, bookmark = focus ? { scrollTop: 0 } : panelBookma
     }[state.selected.from?.selected?.kind] ?? (state.selected.from?.tab === 'hotspots'
       ? state.hotspotTab === 'zones' ? 'Back to ' + zoneName + 's' : 'Back to all reports'
       : state.selected.kind === 'zone' ? 'Back to map' : undefined);
-    if (state.selected.kind === 'cluster') panel.innerHTML = clusterDetail(current, { kind, backLabel });
+    if (state.selected.kind === 'place') panel.innerHTML = coolPlaceDetail(current, {
+      backLabel: state.selected.from?.tab === 'hotspots' ? 'Back to Cool spots' : 'Back to map', ready: state.mapReady,
+    });
+    else if (state.selected.kind === 'cluster') panel.innerHTML = clusterDetail(current, { kind, backLabel });
     else if (state.selected.kind === 'report') panel.innerHTML = reportDetail(current, { backLabel });
     else panel.innerHTML = detail(current, reportsInGroup(new Set(current.reportIds)),
       analyzeZoneActivity([current]).get(current.id), { kind, backLabel });
@@ -216,6 +227,7 @@ function render(focus = false, bookmark = focus ? { scrollTop: 0 } : panelBookma
       reports: sharedReports(), zones, analyses: showZones ? analyzeZoneActivity(zones) : undefined,
       hasExport: showZones ? zones.length > 0 : !cool && state.active.length > 0, minimumReports: MIN_HOTZONE_REPORTS,
       tab: state.hotspotTab, local: !shared, loading: state.loading, loadError: state.loadError, kind,
+      places: cool ? COOL_PLACES : [],
     });
   }
   else if (state.tab === 'updates') panel.innerHTML = activity({ ...state, local: !shared, areaAt: neighborhood });
@@ -236,6 +248,7 @@ function render(focus = false, bookmark = focus ? { scrollTop: 0 } : panelBookma
     : !shared ? 'On this device' : state.bundled ? 'Bundled map' : 'Community map';
   const zoneLayer = showingHotzones();
   document.querySelector('#map-caption-label').textContent = zoneLayer ? zoneName + 's' : cool ? 'Reported cool spots' : 'Reported hotspots';
+  document.querySelector('.cool-place-key').hidden = !showingCoolPlaces();
   workspace.dataset.reportKind = kind;
   const unread = state.notifications.filter((update) => !update.read_at).length;
   for (const item of document.querySelectorAll('.nav-item')) {
@@ -323,8 +336,20 @@ function closeDetail() {
   if (state.selected?.kind === 'zone') focusZoneOnMap(selection);
 }
 
-function selectMapMarker({ id }) {
-  if (showingHotzones()) openHotspot(id);
+function openCoolPlace(id) {
+  const place = COOL_PLACES.find((item) => item.id === id);
+  if (!place || state.kind !== 'cool' || state.draft) return;
+  state.interacted = true;
+  state.selected = { kind: 'place', id, from: { tab: state.tab, bookmark: panelBookmark('open-cool-place', id) } };
+  state.tab = 'map';
+  updateMap();
+  render(true);
+  map?.flyTo(place.coordinates, 16, { offset: panelMapOffset() });
+}
+
+function selectMapMarker({ id, type }) {
+  if (type === 'cool-place') openCoolPlace(id);
+  else if (showingHotzones()) openHotspot(id);
   else if (grouping().groups.some((group) => group.id === id && group.count > 1)) openReportCluster([id]);
   else openReport(id, false);
 }
@@ -387,17 +412,17 @@ function updatePin(point, { moveMarker = true, accuracy = null } = {}) {
   panel.querySelector('#report-error').hidden = true;
 }
 
-function startPlacement(kind = state.kind) {
+function startPlacement(kind = state.kind, anchor = state.searchedPoint) {
   if (!state.mapReady || state.draft) return;
   const center = map.getCenter();
-  const point = state.searchedPoint || state.location || (isCityPosition(center) ? center : CITY_CENTER);
-  const fresh = !state.searchedPoint && state.location && Date.now() - state.locatedAt <= GPS_FRESH_FOR;
+  const point = anchor || state.location || (isCityPosition(center) ? center : CITY_CENTER);
+  const fresh = !anchor && state.location && Date.now() - state.locatedAt <= GPS_FRESH_FOR;
   const accuracy = fresh ? state.accuracy : null;
   state.kind = kind;
   state.tab = 'map';
   state.selected = null;
   state.draft = { point, accuracy, kind, confirmed: Boolean(fresh && accuracy !== null && accuracy <= MAX_GPS_ACCURACY),
-    id: newHotspotId(), moved: Boolean(state.searchedPoint), saving: false, error: '' };
+    id: newHotspotId(), moved: Boolean(anchor), saving: false, error: '' };
   updateMap();
   map.beginPin(point, (updated) => {
     if (!state.draft) return;
@@ -406,7 +431,7 @@ function startPlacement(kind = state.kind) {
   }, { kind });
   render(true);
   map.flyTo(point, Math.max(15.7, map.getZoom()), { offset: panelMapOffset() });
-  if (!state.searchedPoint && state.location && !fresh) locate({ automatic: true, movePin: true });
+  if (!anchor && state.location && !fresh) locate({ automatic: true, movePin: true });
 }
 
 function endPlacement() {
@@ -701,6 +726,9 @@ const clickActions = {
   map: () => showTab('map'), hotspots: () => showTab('hotspots'), updates: () => showTab('updates'),
   about: () => showTab('about'), admin: () => showTab('admin'), mark: () => startPlacement(),
   'mark-cool': () => startPlacement('cool'),
+  'report-cool-place': () => {
+    if (state.selected?.kind === 'place') startPlacement('cool', selectedEntry()?.coordinates);
+  },
   'report-kind': selectReportKind,
   cancel: () => showTab('map'), submit: () => void submit(), install: () => void install(),
   locate: () => locate(), 'my-pin': () => locate({ movePin: true }),
@@ -718,6 +746,8 @@ const clickActions = {
     if (dialog !== resolveDialog || !resolving) dialog.close();
   },
   'choose-place': choosePlace, 'open-hotspot': openHotspot, 'open-report': openReport,
+  'open-cool-place': openCoolPlace,
+  'show-cool-place-map': () => { showLayer(false); map?.reset(); },
   'hotspot-tab': switchHotspotTab, 'close-detail': closeDetail,
   'show-hotzone-map': () => showLayer(true), 'show-report-map': () => showLayer(false),
   'show-hotzone-list': showZoneList,

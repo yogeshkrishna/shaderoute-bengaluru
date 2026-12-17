@@ -21,6 +21,8 @@ const EMPTY = { type: 'FeatureCollection', features: [] };
 const HEAT_SOURCE = 'hotspots';
 const HEAT_HALO = 'hotspot-halo';
 const HEAT_MARKER = 'hotspot-marker';
+const COOL_PLACES_SOURCE = 'cool-places';
+const COOL_PLACE_MARKER = 'cool-place-marker';
 const FOCUS_SOURCE = 'focused-hotspot';
 const EARTH_RADIUS_METRES = 6_371_008.8;
 const arrowMoves = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
@@ -29,6 +31,7 @@ const zoomValue = (low, lowValue, high, highValue) => ['interpolate', ['linear']
 const propIs = (name, value) => ['==', ['get', name], value];
 const feature = (type, coordinates, properties = {}) => ({ type: 'Feature', geometry: { type, coordinates }, properties });
 const collection = features => ({ type: 'FeatureCollection', features });
+const isPoint = coordinates => Array.isArray(coordinates) && coordinates.length === 2 && coordinates.every(Number.isFinite);
 
 function geographicRing([longitude, latitude], radiusMetres, properties) {
   const radians = Math.PI / 180;
@@ -151,7 +154,21 @@ function addOverlays(map) {
     },
   });
   map.addSource('user-location', { type: 'geojson', data: EMPTY });
+  map.addSource(COOL_PLACES_SOURCE, { type: 'geojson', data: EMPTY });
   map.addSource(FOCUS_SOURCE, { type: 'geojson', data: EMPTY, maxzoom: MAX_MAP_ZOOM + 1 });
+
+  map.addLayer({
+    id: COOL_PLACE_MARKER, type: 'circle', source: COOL_PLACES_SOURCE,
+    paint: { 'circle-color': '#f6fff2', 'circle-radius': 10, 'circle-stroke-color': '#286448', 'circle-stroke-width': 2 },
+  });
+  map.addLayer({
+    id: 'cool-place-label', type: 'symbol', source: COOL_PLACES_SOURCE,
+    layout: {
+      'text-field': 'P', 'text-font': ['Noto Sans Regular'], 'text-size': 12,
+      'text-allow-overlap': true, 'text-ignore-placement': true,
+    },
+    paint: { 'text-color': '#21573d' },
+  });
 
   const zoneCount = ['coalesce', ['get', 'zoneCount'], 0];
   const isZoneCluster = ['>', zoneCount, 0];
@@ -204,6 +221,7 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   let overviewReady = false;
   let basemap;
   let hotspots = [];
+  let coolPlaceFeatures = [];
   let showingZones = false;
   let hotspotKind = 'hot';
   let hotspotRevision = 0;
@@ -229,8 +247,7 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   function updateHotspots() {
     if (!ready) return;
     const points = hotspots
-      .filter(({ coordinates, count }) => Array.isArray(coordinates) && coordinates.length === 2
-        && coordinates.every(Number.isFinite) && Number.isSafeInteger(count) && count > 0)
+      .filter(({ coordinates, count }) => isPoint(coordinates) && Number.isSafeInteger(count) && count > 0)
       .map(({ id, coordinates, count }) => feature('Point', coordinates, {
         id, count, zoneUnit: showingZones ? 1 : 0, coolUnit: hotspotKind === 'cool' ? 1 : 0,
       }));
@@ -293,9 +310,7 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
       type: 'geojson', data: `${ASSET_ROOT}maps/bengaluru.geojson`, attribution: ATTRIBUTION,
       tolerance: 1.5, buffer: 64,
     });
-    for (const layer of LOCAL_LAYERS) {
-      map.addLayer(layer, HEAT_HALO);
-    }
+    for (const layer of LOCAL_LAYERS) map.addLayer(layer, COOL_PLACE_MARKER);
   }
 
   function updateBasemapLayers() {
@@ -347,7 +362,9 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   }
 
   function hit(point) {
-    const candidates = map.queryRenderedFeatures([[point.x - 7, point.y - 7], [point.x + 7, point.y + 7]], { layers: [HEAT_MARKER] });
+    const candidates = map.queryRenderedFeatures([[point.x - 7, point.y - 7], [point.x + 7, point.y + 7]], {
+      layers: [HEAT_MARKER, COOL_PLACE_MARKER],
+    });
     let closest;
     let bestDistance = Infinity;
     for (const candidate of candidates) {
@@ -404,6 +421,7 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
       addOverlays(map);
       ready = true;
       updateHotspots();
+      write(COOL_PLACES_SOURCE, coolPlaceFeatures);
       write('user-location', userLocation ? [feature('Point', userLocation)] : []);
       write(FOCUS_SOURCE, focusedFeatures);
       if (!nextView) reset(0);
@@ -446,7 +464,7 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
       if (target.properties.cluster) {
         void openCluster(target);
       } else {
-        onSelect?.({ type: 'hotspot', id: target.properties.id });
+        onSelect?.({ type: target.layer.id === COOL_PLACE_MARKER ? 'cool-place' : 'hotspot', id: target.properties.id });
       }
     });
     window.addEventListener('offline', removeLive);
@@ -462,6 +480,12 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
       hotspotKind = kind;
       hotspotRevision += 1;
       updateHotspots();
+    },
+    setCoolPlaces(places = []) {
+      coolPlaceFeatures = places
+        .filter(({ coordinates }) => isPoint(coordinates))
+        .map(({ id, coordinates }) => feature('Point', coordinates, { id }));
+      write(COOL_PLACES_SOURCE, coolPlaceFeatures);
     },
     setFocusedLocation(coordinates, { radiusMetres, kind = 'hot' } = {}) {
       focusedFeatures = coordinates ? [Number.isFinite(radiusMetres) && radiusMetres > 0

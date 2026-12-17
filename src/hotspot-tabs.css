@@ -50,6 +50,24 @@
 
 .hotspot-section-intro { margin-top: 12px; }
 .show-hotzone-map { min-height: 44px; margin-bottom: 8px; }
+.cool-place-section { margin: 10px 0 16px; }
+.cool-place-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cool-place-header h2 { margin: 0; color: var(--green); font-size: 14px; line-height: 1.25; }
+.cool-place-header .button { flex: none; min-height: 40px; }
+.cool-place-row > .lucide-chevron-right { grid-column: -2; }
+.cool-place-source { text-underline-offset: 3px; }
+.cool-place-key:not([hidden]) { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; }
+.cool-place-symbol {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #34624d;
+  border-radius: 4px;
+  color: #34624d;
+  font-size: 10px;
+  font-weight: 800;
+}
 .hotzone-map-panel h1 { margin: 0 0 3px; color: var(--green); font: 400 34px / 1 var(--display); }
 .hotzone-map-panel p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
 .hotzone-map-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }

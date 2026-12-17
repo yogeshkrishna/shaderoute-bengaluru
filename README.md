@@ -76,6 +76,8 @@ A project admin records confirmed actions based on information from the governme
 
 **All reports** shows individual active submissions. Nearby map pins appear as one marker with the total report count. For new reports, the reporter sees the exact selected point saved in Supabase, and other users see a point rounded to five decimal places. Older reports retain their original publicly shared area centres.
 
+In **Cool spots**, green **P** pins show shaded public places from published sources. Open a pin to see the source and start a cool spot report if you have visited. Numbered markers and Coolzones come from resident reports.
+
 **Hotzones** and **Coolzones** use separate sets of reports to find the densest circles with a 20 m radius. A zone needs at least three active reports. An overlapping circle appears when it adds at least two reports beyond those covered by the higher-ranked zones. Zones are ranked by count and then by latest report date. Open a zone to see its boundary, seven-day activity in Bengaluru time, and individual reports. Each zone CSV exports ranked centres and activity totals. Overlapping zones can share reports, so adding their totals can count the same report twice.
 
 The street map counts each report once when grouping ordinary markers. The heat report CSV summarises the approximately 220 m reporting areas used for resolutions. Each resident session can have one active heat report and one active cool report per reporting area. Cool reports and the heat resolution workflow are independent. Clearing browser data or switching browsers may end access to a guest identity.

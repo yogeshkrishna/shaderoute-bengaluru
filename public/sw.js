@@ -1,4 +1,4 @@
-const cacheName = 'shaderoute-spots-offline-v12';
+const cacheName = 'shaderoute-spots-offline-v13';
 const scope = new URL(self.registration.scope);
 const shellURL = new URL('./', scope).href;
 const publicFiles = [
