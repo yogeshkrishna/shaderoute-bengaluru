@@ -23,13 +23,14 @@ const HEAT_HALO = 'hotspot-halo';
 const HEAT_MARKER = 'hotspot-marker';
 const FOCUS_SOURCE = 'focused-hotspot';
 const EARTH_RADIUS_METRES = 6_371_008.8;
+const arrowMoves = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
 
 const zoomValue = (low, lowValue, high, highValue) => ['interpolate', ['linear'], ['zoom'], low, lowValue, high, highValue];
 const propIs = (name, value) => ['==', ['get', name], value];
 const feature = (type, coordinates, properties = {}) => ({ type: 'Feature', geometry: { type, coordinates }, properties });
 const collection = features => ({ type: 'FeatureCollection', features });
 
-function geographicRing([longitude, latitude], radiusMetres) {
+function geographicRing([longitude, latitude], radiusMetres, properties) {
   const radians = Math.PI / 180;
   const centerLatitude = latitude * radians;
   const angularDistance = radiusMetres / EARTH_RADIUS_METRES;
@@ -45,7 +46,7 @@ function geographicRing([longitude, latitude], radiusMetres) {
     coordinates.push([longitude + longitudeOffset / radians, ringLatitude / radians]);
   }
   coordinates.push(coordinates[0]);
-  return feature('LineString', coordinates);
+  return feature('LineString', coordinates, properties);
 }
 
 function fillLayer(id, source, sourceLayer, filter, color, outline = color) {
@@ -146,7 +147,7 @@ function addOverlays(map) {
     clusterProperties: {
       reportCount: ['+', ['get', 'count']],
       zoneCount: ['+', ['get', 'zoneUnit']],
-      sampleCount: ['+', ['get', 'sampleUnit']],
+      coolCount: ['+', ['get', 'coolUnit']],
     },
   });
   map.addSource('user-location', { type: 'geojson', data: EMPTY });
@@ -155,42 +156,41 @@ function addOverlays(map) {
   const zoneCount = ['coalesce', ['get', 'zoneCount'], 0];
   const isZoneCluster = ['>', zoneCount, 0];
   const reportCount = ['coalesce', ['get', 'reportCount'], ['get', 'count'], 0];
-  const hasSamples = ['>', ['coalesce', ['get', 'sampleCount'], ['get', 'sampleUnit'], 0], 0];
+  const isCool = ['>', ['coalesce', ['get', 'coolCount'], ['get', 'coolUnit'], 0], 0];
+  const focusColor = ['case', propIs('kind', 'cool'), '#0d5e60', '#853624'];
   const count = ['case', isZoneCluster, zoneCount, reportCount];
   const size = ['case', isZoneCluster, ['step', zoneCount, 25, 10, 28, 100, 31, 1000, 34],
     ['step', reportCount, 13, 3, 16, 10, 19, 25, 23, 70, 27]];
   map.addLayer({
     id: HEAT_HALO, type: 'circle', source: HEAT_SOURCE,
-    paint: { 'circle-color': ['case', hasSamples, '#af98ca', '#e49271'], 'circle-radius': ['+', size, 5], 'circle-opacity': 0.36 },
+    paint: { 'circle-color': ['case', isCool, '#70c1b9', '#e49271'], 'circle-radius': ['+', size, 5], 'circle-opacity': 0.36 },
   });
   map.addLayer({
     id: HEAT_MARKER, type: 'circle', source: HEAT_SOURCE,
     layout: { 'circle-sort-key': count },
     paint: {
-      'circle-color': ['case', hasSamples, '#634780', ['step', count, '#b54c32', 10, '#a83b29', 25, '#963421']],
+      'circle-color': ['case', isCool, ['step', count, '#1c746e', 10, '#166661', 25, '#115a57'],
+        ['step', count, '#b54c32', 10, '#a83b29', 25, '#963421']],
       'circle-radius': size, 'circle-stroke-color': '#fff9ed', 'circle-stroke-width': 1.6,
     },
   });
   map.addLayer({
     id: 'hotspot-label', type: 'symbol', source: HEAT_SOURCE,
     layout: {
-      'text-field': ['case',
-        isZoneCluster, ['concat', ['to-string', zoneCount], ' zones', ['case', hasSamples, '*', '']],
-        hasSamples, ['concat', 'S', ['to-string', reportCount]],
-        ['to-string', reportCount]],
+      'text-field': ['case', isZoneCluster, ['concat', ['to-string', zoneCount], ' zones'], ['to-string', reportCount]],
       'text-font': ['Noto Sans Regular'], 'text-size': ['case', isZoneCluster, 11, ['step', reportCount, 13, 1000, 10]],
       'symbol-sort-key': ['-', count],
     },
-    paint: { 'text-color': '#fffdf6', 'text-halo-color': ['case', hasSamples, '#634780', '#a83b29'], 'text-halo-width': 0.45 },
+    paint: { 'text-color': '#fffdf6', 'text-halo-color': ['case', isCool, '#125551', '#a83b29'], 'text-halo-width': 0.45 },
   });
   map.addLayer({ id: 'location-ring', type: 'circle', source: 'user-location', paint: { 'circle-color': '#73a9f1', 'circle-radius': 16, 'circle-opacity': 0.2 } }, HEAT_HALO);
   map.addLayer({ id: 'location-dot', type: 'circle', source: 'user-location', paint: { 'circle-color': '#286bb4', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } }, HEAT_HALO);
   map.addLayer({
     id: 'focused-hotspot-ring', type: 'circle', source: FOCUS_SOURCE,
     filter: ['==', ['geometry-type'], 'Point'],
-    paint: { 'circle-radius': 18, 'circle-color': 'transparent', 'circle-stroke-width': 2, 'circle-stroke-color': '#853624' },
+    paint: { 'circle-radius': 18, 'circle-color': 'transparent', 'circle-stroke-width': 2, 'circle-stroke-color': focusColor },
   });
-  map.addLayer(lineLayer('focused-hotzone-radius', FOCUS_SOURCE, null, ['==', ['geometry-type'], 'LineString'], '#853624', 2.5));
+  map.addLayer(lineLayer('focused-hotzone-radius', FOCUS_SOURCE, null, ['==', ['geometry-type'], 'LineString'], focusColor, 2.5));
 }
 
 export function createCityMap(container, { onSelect, onClusterSelect, onMapClick, onReady, onViewChange, onError, onBasemapChange, startOffline = false } = {}) {
@@ -205,8 +205,10 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   let basemap;
   let hotspots = [];
   let showingZones = false;
+  let hotspotKind = 'hot';
   let hotspotRevision = 0;
   let placementPin;
+  let placementKind;
   let onPinChange;
   let userLocation = null;
   let focusedFeatures = [];
@@ -229,8 +231,8 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
     const points = hotspots
       .filter(({ coordinates, count }) => Array.isArray(coordinates) && coordinates.length === 2
         && coordinates.every(Number.isFinite) && Number.isSafeInteger(count) && count > 0)
-      .map(({ id, coordinates, count, sample }) => feature('Point', coordinates, {
-        id, count, zoneUnit: showingZones ? 1 : 0, sampleUnit: sample ? 1 : 0,
+      .map(({ id, coordinates, count }) => feature('Point', coordinates, {
+        id, count, zoneUnit: showingZones ? 1 : 0, coolUnit: hotspotKind === 'cool' ? 1 : 0,
       }));
     write(HEAT_SOURCE, points);
   }
@@ -238,21 +240,39 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   function endPin() {
     placementPin?.remove();
     placementPin = undefined;
+    placementKind = undefined;
     onPinChange = undefined;
   }
 
-  function beginPin(coordinates, onChange) {
+  function beginPin(coordinates, onChange, { kind = 'hot' } = {}) {
     if (!map || destroyed) return;
+    if (placementPin && placementKind !== kind) endPin();
     onPinChange = onChange;
     if (!placementPin) {
-      placementPin = new Marker({ color: '#b6442c', draggable: true, className: 'placement-pin' });
-      const element = placementPin.getElement();
-      element.setAttribute('aria-label', 'Hotspot pin. Use arrow keys to move, or Shift and an arrow key for a larger move.');
-      element.title = 'Drag to move the hotspot pin';
-      const pinMoved = () => onPinChange?.(placementPin.getLngLat().toArray());
-      placementPin.on('drag', pinMoved);
-      placementPin.on('dragend', pinMoved);
-      placementPin.setLngLat(coordinates).addTo(map);
+      const placeName = kind === 'cool' ? 'cool spot' : 'hotspot';
+      const marker = new Marker({ color: kind === 'cool' ? '#1c746e' : '#b6442c', draggable: true, className: 'placement-pin' });
+      placementPin = marker;
+      placementKind = kind;
+      const element = marker.getElement();
+      element.tabIndex = 0;
+      element.setAttribute('aria-label', `Move the ${placeName} pin with the arrow keys. Hold Shift for a larger move.`);
+      element.title = `Drag to move the ${placeName} pin`;
+      const pinMoved = () => {
+        if (placementPin === marker) onPinChange?.(marker.getLngLat().toArray());
+      };
+      marker.on('drag', pinMoved);
+      marker.on('dragend', pinMoved);
+      element.addEventListener('keydown', (event) => {
+        const direction = Object.hasOwn(arrowMoves, event.key) && arrowMoves[event.key];
+        if (!direction || placementPin !== marker || event.ctrlKey || event.metaKey || event.altKey) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const { x, y } = map.project(marker.getLngLat());
+        const step = event.shiftKey ? 12 : 2;
+        marker.setLngLat(map.unproject([x + direction[0] * step, y + direction[1] * step]));
+        pinMoved();
+      });
+      marker.setLngLat(coordinates).addTo(map);
       return;
     }
     placementPin.setLngLat(coordinates);
@@ -436,15 +456,16 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
   }
 
   return {
-    setHotspots(nextHotspots = [], { zones = false } = {}) {
+    setHotspots(nextHotspots = [], { zones = false, kind = 'hot' } = {}) {
       hotspots = nextHotspots;
       showingZones = zones;
+      hotspotKind = kind;
       hotspotRevision += 1;
       updateHotspots();
     },
-    setFocusedLocation(coordinates, { radiusMetres } = {}) {
+    setFocusedLocation(coordinates, { radiusMetres, kind = 'hot' } = {}) {
       focusedFeatures = coordinates ? [Number.isFinite(radiusMetres) && radiusMetres > 0
-        ? geographicRing(coordinates, radiusMetres) : feature('Point', coordinates)] : [];
+        ? geographicRing(coordinates, radiusMetres, { kind }) : feature('Point', coordinates, { kind })] : [];
       write(FOCUS_SOURCE, focusedFeatures);
     },
     beginPin,
@@ -460,6 +481,9 @@ export function createCityMap(container, { onSelect, onClusterSelect, onMapClick
     reset: () => reset(),
     getCenter,
     getZoom,
+    getVisibleCenter(bottomInset = 0) {
+      return map?.unproject([container.clientWidth / 2, (container.clientHeight - bottomInset) / 2]).toArray() ?? getCenter();
+    },
     setUserLocation(coordinates) {
       userLocation = coordinates;
       write('user-location', coordinates ? [feature('Point', coordinates)] : []);
