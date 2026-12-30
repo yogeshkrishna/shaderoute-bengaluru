@@ -1,4 +1,4 @@
-const cacheName = 'shaderoute-spots-offline-v13';
+const cacheName = 'shaderoute-hotspots-offline-v14';
 const scope = new URL(self.registration.scope);
 const shellURL = new URL('./', scope).href;
 const publicFiles = [
@@ -64,7 +64,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => /^shaderoute-(?:hotspots-)?offline-/.test(key) && key !== cacheName)
+    await Promise.all(keys.filter((key) => /^shaderoute-(?:(?:hot)?spots-)?offline-/.test(key) && key !== cacheName)
       .map((key) => caches.delete(key)));
     await self.clients.claim();
   })());

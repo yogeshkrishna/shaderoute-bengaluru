@@ -8,12 +8,6 @@ let clients;
 let guestSignIn;
 let queueRun;
 
-const kindOf = (row) => row.kind ?? 'hot';
-
-function missingRpc(error) {
-  return ['PGRST202', '42883'].includes(error.code);
-}
-
 export function isCityPosition(point) {
   return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite)
     && point[0] >= CITY_BOUNDS[0] && point[0] <= CITY_BOUNDS[2]
@@ -21,6 +15,9 @@ export function isCityPosition(point) {
 }
 
 export const neighborhood = neighborhoodAt;
+
+// Older clients can leave typed reports in the shared cache and offline queue.
+export const isHeatReport = (row) => row.kind === undefined || row.kind === 'hot';
 
 function readRows(storageKey) {
   try {
@@ -82,50 +79,41 @@ function fromCell(row) {
 
 export async function activeHotspots() {
   const rows = shared ? await rpc((await connections()).guest, 'hotspot_active') || []
-    : readRows(deviceKey).filter((row) => kindOf(row) === 'hot')
+    : readRows(deviceKey).filter(isHeatReport)
       .map((row) => ({ ...cellFor(row.coordinates), report_count: 1, first_reported_at: row.createdAt, last_reported_at: row.createdAt }));
   return rows.map(fromCell).sort((a, b) => b.count - a.count || b.last_reported_at.localeCompare(a.last_reported_at));
 }
 
 const reportDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
 
-async function fetchPublicReports(guest, name) {
+async function fetchPublicReports() {
+  const { guest } = await connections();
   const pageSize = 500;
   const rows = new Map();
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error, status } = await guest.rpc(name).range(offset, offset + pageSize - 1);
+    const { data, error, status } = await guest.rpc('hotspot_public_reports').range(offset, offset + pageSize - 1);
     if (error) throw Object.assign(new Error(error.message || 'ShadeRoute could not load the shared reports.'), { code: error.code, status });
     for (const row of data || []) rows.set(row.report_id, row);
     if (!data || data.length < pageSize) return [...rows.values()];
   }
 }
 
-async function sharedPublicReports() {
-  const { guest } = await connections();
-  try {
-    return await fetchPublicReports(guest, 'hotspot_public_report_pins');
-  } catch (error) {
-    if (!missingRpc(error)) throw error;
-    return fetchPublicReports(guest, 'hotspot_public_reports');
-  }
-}
-
 export async function activePublicReports() {
-  const rows = shared ? await sharedPublicReports()
-    : readRows(deviceKey).map((row) => ({
+  const rows = shared ? await fetchPublicReports()
+    : readRows(deviceKey).filter(isHeatReport).map((row) => ({
       report_id: row.id, cell_id: cellFor(row.coordinates).cell_id, longitude: row.coordinates[0],
-      latitude: row.coordinates[1], precise: true, kind: kindOf(row), reported_on: reportDay.format(new Date(row.createdAt)),
+      latitude: row.coordinates[1], precise: true, reported_on: reportDay.format(new Date(row.createdAt)),
     })).reverse();
   return rows.map((row) => {
     const coordinates = [Number(row.longitude), Number(row.latitude)];
-    return { id: row.report_id, cellId: row.cell_id, coordinates, kind: kindOf(row),
-      precise: row.precise, reportedOn: row.reported_on, label: neighborhood(coordinates) };
+    return { id: row.report_id, cellId: row.cell_id, coordinates, precise: row.precise, reportedOn: row.reported_on, label: neighborhood(coordinates) };
   });
 }
 
 export function reportsForMap(publicRows, personalRows) {
-  const rows = new Map(publicRows.map((row) => [row.id, { ...row, kind: kindOf(row) }]));
+  const rows = new Map(publicRows.filter(isHeatReport).map((row) => [row.id, row]));
   for (const own of personalRows) {
+    if (!isHeatReport(own)) continue;
     if (own.resolved_at) { rows.delete(own.id); continue; }
     if (own.pending) continue;
     const coordinates = [Number(own.longitude), Number(own.latitude)];
@@ -133,7 +121,7 @@ export function reportsForMap(publicRows, personalRows) {
     const row = rows.get(own.id);
     rows.set(own.id, {
       ...row, id: own.id, cellId: own.cell_id ?? row?.cellId ?? cellFor(coordinates).cell_id,
-      coordinates, kind: own.kind ?? row?.kind ?? 'hot', precise: true, isOwn: true, label: neighborhood(coordinates),
+      coordinates, precise: true, isOwn: true, label: neighborhood(coordinates),
       reportedOn: row?.reportedOn ?? reportDay.format(new Date(own.created_at)),
     });
   }
@@ -152,14 +140,6 @@ function requestId() {
 async function publish(row) {
   const guest = await guestClient(true);
   const values = { p_id: row.id, p_lng: row.coordinates[0], p_lat: row.coordinates[1], p_note: '' };
-  if (kindOf(row) === 'cool') {
-    try {
-      return await rpc(guest, 'hotspot_submit_report', { ...values, p_share_pin: true, p_kind: 'cool' });
-    } catch (error) {
-      if (missingRpc(error)) throw new Error('Cool spot reports are unavailable until the shared database is updated.');
-      throw error;
-    }
-  }
   return rpc(guest, 'hotspot_submit', row.sharePin ? { ...values, p_share_pin: true } : values);
 }
 
@@ -167,33 +147,26 @@ function retryable(error) {
   return !navigator.onLine || error.status === 0 || error.status >= 500 || /failed to fetch|network|timeout|abort/i.test(error.message || '');
 }
 
-export async function submitHotspot(point, idempotencyKey, kind = 'hot') {
-  if (!['hot', 'cool'].includes(kind)) throw new Error('Choose a hot or cool spot.');
+export async function submitHotspot(point, idempotencyKey) {
   if (!isCityPosition(point)) throw new Error('Move your pin to a location within Bengaluru.');
   const coordinates = [...point];
-  const row = { id: idempotencyKey, coordinates, kind, createdAt: new Date().toISOString(), sharePin: true };
+  const row = { id: idempotencyKey, coordinates, createdAt: new Date().toISOString(), sharePin: true };
   const cell = cellFor(coordinates);
-  const sameCellAndKind = (item) => kindOf(item) === kind && cellFor(item.coordinates).cell_id === cell.cell_id;
+  const duplicate = (item) => isHeatReport(item) && (item.id === row.id || cellFor(item.coordinates).cell_id === cell.cell_id);
   if (!shared) {
     const rows = readRows(deviceKey);
-    const receipt = rows.find((item) => item.id === row.id);
-    if (receipt && kindOf(receipt) !== kind) throw new Error('This report ID is unavailable.');
-    const previous = receipt || rows.find(sameCellAndKind);
-    if (previous) return { status: 'already_reported', id: previous.id, kind, cell_id: cellFor(previous.coordinates).cell_id };
+    if (rows.some(duplicate)) return { status: 'already_reported', cell_id: cell.cell_id };
     writeRows(deviceKey, [...rows, row]);
-    return { status: 'created', id: row.id, kind, cell_id: cell.cell_id, created_at: row.createdAt };
+    return { status: 'created', id: row.id, cell_id: cell.cell_id, created_at: row.createdAt };
   }
   try {
     if (!navigator.onLine) throw new Error('You’re offline.');
-    return { ...await publish(row), kind };
+    return await publish(row);
   } catch (error) {
     if (!retryable(error)) throw error;
     const queue = readRows(queueKey);
-    const receipt = queue.find((item) => item.id === row.id);
-    if (receipt && kindOf(receipt) !== kind) throw new Error('This report ID is unavailable.');
-    const previous = receipt || queue.find(sameCellAndKind);
-    if (!previous) writeRows(queueKey, [...queue, row]);
-    return { status: 'pending', kind, cell_id: cellFor(previous?.coordinates ?? coordinates).cell_id };
+    if (!queue.some(duplicate)) writeRows(queueKey, [...queue, row]);
+    return { status: 'pending', cell_id: cell.cell_id };
   }
 }
 
@@ -202,7 +175,7 @@ export const newHotspotId = requestId;
 export function flushQueue() {
   if (!shared || !navigator.onLine) return Promise.resolve();
   queueRun ||= (async () => {
-    for (const row of readRows(queueKey).filter((item) => !item.error).slice(0, 12)) {
+    for (const row of readRows(queueKey).filter((item) => isHeatReport(item) && !item.error).slice(0, 12)) {
       try {
         await publish(row);
         writeRows(queueKey, readRows(queueKey).filter((item) => item.id !== row.id));
@@ -215,27 +188,17 @@ export function flushQueue() {
   return queueRun;
 }
 
-async function sharedMyReports(guest) {
-  try {
-    return await rpc(guest, 'hotspot_my_reports');
-  } catch (error) {
-    if (!missingRpc(error)) throw error;
-    return rpc(guest, 'hotspot_mine');
-  }
-}
-
 export async function myActivity() {
-  const ownRow = ({ id, coordinates, kind = 'hot', createdAt, error }, pending = false) => ({
-    id, longitude: coordinates[0], latitude: coordinates[1], created_at: createdAt, kind, pending, error,
+  const ownRow = ({ id, coordinates, createdAt, error }, pending = false) => ({
+    id, longitude: coordinates[0], latitude: coordinates[1], created_at: createdAt, pending, error,
   });
-  if (!shared) return { reports: readRows(deviceKey).map((row) => ownRow(row)).reverse(), notifications: [] };
-  const pending = readRows(queueKey).map((row) => ownRow(row, true)).reverse();
+  if (!shared) return { reports: readRows(deviceKey).filter(isHeatReport).map((row) => ownRow(row)).reverse(), notifications: [] };
+  const pending = readRows(queueKey).filter(isHeatReport).map((row) => ownRow(row, true)).reverse();
   const guest = navigator.onLine ? await guestClient() : null;
   if (!guest) return { reports: pending, notifications: [] };
-  const [reports, notifications] = await Promise.all([sharedMyReports(guest), rpc(guest, 'hotspot_notifications')]);
+  const [reports, notifications] = await Promise.all([rpc(guest, 'hotspot_mine'), rpc(guest, 'hotspot_notifications')]);
   const published = new Set((reports || []).map((report) => report.id));
-  return { reports: [...pending.filter((report) => !published.has(report.id)),
-    ...(reports || []).map((report) => ({ ...report, kind: kindOf(report) }))], notifications: notifications || [] };
+  return { reports: [...pending.filter((report) => !published.has(report.id)), ...(reports || [])], notifications: notifications || [] };
 }
 
 export async function markNotificationsRead() {

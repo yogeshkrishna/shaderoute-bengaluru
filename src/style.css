@@ -275,7 +275,6 @@ svg.lucide { width: 20px; height: 20px; flex: none; }
 .map-caption { bottom: 22px; left: 21px; display: flex; align-items: center; gap: 6px; }
 .offline-indicator { top: 87px; left: 21px; }
 .legend-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--hot); }
-[data-report-kind='cool'] .legend-swatch { background: #1c725c; }
 .legend-shade { margin-left: 5px; border-radius: 3px; background: #31805b; transform: rotate(45deg) scale(.9); }
 .centre-target {
   position: absolute;
